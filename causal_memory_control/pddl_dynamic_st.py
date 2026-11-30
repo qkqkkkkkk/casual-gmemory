@@ -38,6 +38,31 @@ def check_source(request):
         raise ValueError("pre-task memory snapshot changed")
 
 
+def verified_support_episode(runner, config, task, seed):
+    """Insert a native replay that won a registered support problem."""
+    from .interactive_envs import make_expert
+
+    if task["dataset"] != "pddl" or task["id"] not in config["split"]["support"]:
+        raise ValueError("only registered PDDL support tasks can seed expert memory")
+    plan = make_expert(task, config["repo"], timeout=300, pddl_expert="barman_tyreworld_constructive")
+    random.seed(seed)
+    client = runner.client
+    client.experiment_seed = seed
+    calls, hits = client.calls, client.cache_hits
+    memory = runner.memory
+    memory.init_task_context(plan["query"], plan["state"])
+    for step in plan["trajectory"]:
+        memory.move_memory_state(step["action"], step["observation"], reward=step["step_reward"])
+    context = memory.save_task_context(label=True, feedback="You successfully finished this task!")
+    memory.backward(True)
+    return {"schema": "pddl-verified-support-v1", "task_id": task["id"], "seed": seed,
+        "query": plan["query"], "state": plan["state"], "outcome": plan["validation"],
+        "initial_fingerprint": plan["initial_fingerprint"], "trajectory": plan["trajectory"],
+        "planner_source": plan["source"], "planner_input_normalization": plan["planner_input_normalization"],
+        "message_graph": type(context).to_dict(context), "drop_ids": [],
+        "llm_calls": client.calls - calls, "cache_hits": client.cache_hits - hits}
+
+
 def normal_episode(request, root):
     """Commit exactly one real policy trajectory, never a diagnostic DROP.
 
@@ -61,6 +86,7 @@ def normal_episode(request, root):
     if request["source"] is not None:
         clone_memory(request["source"], mutable)
     gate, decisions = None, []
+    expert_support = request["partition"] == "support" and config.get("support_source") == "verified_expert"
     try:
         if request.get("checkpoint"):
             from .native_st_gate import load_semantic_st_gate
@@ -77,12 +103,16 @@ def normal_episode(request, root):
             selector = None
         with closing(NativeRunner(config, root, mutable, writable=True)) as runner:
             before = runner.memory.memory_size
-            row = runner.run(task, request["seed"], select_drops=selector)
+            if expert_support:
+                row = verified_support_episode(runner, config, task, request["seed"])
+            else:
+                row = runner.run(task, request["seed"], select_drops=selector)
             after = runner.memory.memory_size
             if after != before + 1:
                 raise ValueError("normal episode must add exactly one native G-Memory record")
             row.update(memory_records_before=before, memory_records_after=after,
-                       policy_decisions=decisions, policy=request.get("arm", "always_use"))
+                       policy_decisions=decisions,
+                       policy="verified_expert" if expert_support else request.get("arm", "always_use"))
     finally:
         if gate is not None:
             gate.close()
@@ -219,10 +249,14 @@ def stream(config, root, ids, source, *, job, mode, partition, seed, arm=None, c
 
 def support(config):
     root = Path(config["output_dir"])
-    _, memory = stream(config, root / "support", config["order"]["support"], None,
-                       job="advance", mode="dynamic", partition="support", seed=10000)
+    rows, memory = stream(config, root / "support", config["order"]["support"], None,
+                          job="advance", mode="dynamic", partition="support", seed=10000)
     locked(root / "initial_memory.json", {"config_digest": digest(config), "memory_dir": str(memory),
         "support_ids": config["split"]["support"], "files_sha256": files_identity(memory)})
+    successes = sum(row["outcome"]["success"] == 1 for row in rows)
+    insight_path = memory / "insights.json"
+    insights = len(read(insight_path)) if insight_path.is_file() else 0
+    print(f"[PDDL support] verified/observed successes={successes}/{len(rows)}, insights={insights}", flush=True)
     return memory
 
 
@@ -415,8 +449,10 @@ def report(configs, destination, *, arms=ARMS):
         result["memory_initialization"] = "registered_support_M0_then_dynamic_updates"
         result["ci_method"] = None
         result["test_task_orders"] = [config["order"]["test"] for config in configs]
+    result["support_source"] = configs[0].get("support_source", "llm")
     save(destination / (report_name + ".json"), result)
     lines = ["# PDDL Dynamic ST", "", f"Test tasks: {len(seen)} ({result['evaluation_design']}).", "",
+             f"Initial support source: {result['support_source']}.", "",
              "| Policy | Progress (%) | Success (%) | Drops |", "| --- | ---: | ---: | ---: |"]
     for arm, values in result["policies"].items():
         lines.append(f"| {arm} | {100*values['progress']:.2f} | {100*values['success']:.2f} | {values['drop_count']} |")

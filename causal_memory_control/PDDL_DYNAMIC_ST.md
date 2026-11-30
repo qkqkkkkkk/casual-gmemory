@@ -85,6 +85,40 @@ python -u -m causal_memory_control.resume_pddl_dynamic_st_only --output-dir "$ru
 
 结果在 `dynamic_only_results.md` 和 `dynamic_only_results.json`，包括实际测试任务顺序、Progress、Success 和删除数量。与历史成绩比较时，先核对测试任务和顺序、初始记忆及删除规则。不同划分的均值只能做探索性参考。
 
+## 动态候选为零时，用已验证轨迹初始化
+
+如果动态 fit/dev 都显示 `candidates=0`，这批运行没有 KEEP/DROP 监督。默认 G-Memory 暴露成功轨迹和 Insight，失败记录本身不会成为候选。改用 `--support-source verified_expert` 可以从原划分的 support 题生成已通过原生环境回放的成功轨迹，并通过原生 G-Memory 写入路径建立 M₀。
+
+这个选项只影响初始库。fit/dev 的 Progress 标签和 test 成绩仍来自正常的团队运行。起始候选变了，动态 fit/dev 需要重新采集。用新输出目录记录这项初始化条件，保留旧数据以便比较。默认划分的 8 道 support 题已在本地全部成功验证。Blockworld 和 Gripper 使用当前 Python 环境中的 `fast_downward`，Barman 和 Tyreworld 使用仓库已有的规划器。符号规划在 CPU 上执行，G-Memory 仍会使用已登记的 Ollama 模型生成记忆摘要和 Insight。
+
+下面用采集时的 GPU 2、Ollama 地址和模型。只运行 support、动态标签采集和 Dynamic ST 部署：
+
+```bash
+python -c 'import fast_downward'
+
+gpu2=$(nvidia-smi -i 2 --query-gpu=uuid --format=csv,noheader)
+export CUDA_VISIBLE_DEVICES="$gpu2"
+run_dir=causal_memory_control/results/pddl_dynamic_st_gpu2_expert_v1
+
+experiment=(
+  python -u -m causal_memory_control.run_pddl_dynamic_st
+  --output-dir "$run_dir"
+  --endpoint http://127.0.0.1:11452/v1
+  --model qwen2.5:7b
+  --train-device cuda:0
+  --support-source verified_expert
+  --repeats 1
+  --successful-topk 2
+  --insights-topk 2
+)
+
+"${experiment[@]}" --stage support &&
+"${experiment[@]}" --stage collect_dynamic &&
+python -u -m causal_memory_control.resume_pddl_dynamic_st_only --output-dir "$run_dir" --stage all
+```
+
+这条路径最多执行 200 次动态采集团队 episode 和 12 次测试 episode，另有 8 个 support 计划及记忆摘要调用。历史成绩若使用另一份 M₀，应把初始化来源差异一并写入结果说明。
+
 ## 结果和恢复
 
 ```text

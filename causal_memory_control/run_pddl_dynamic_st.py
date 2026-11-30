@@ -30,6 +30,8 @@ def parse_args(argv=None):
     p.add_argument("--endpoint", default="http://127.0.0.1:11434/v1")
     p.add_argument("--model", default="qwen2.5:7b")
     p.add_argument("--embedding-model", default="sentence-transformers/all-MiniLM-L6-v2")
+    p.add_argument("--support-source", choices=("llm", "verified_expert"), default="llm",
+                   help="Seed the initial library with model runs or verified PDDL plans from support tasks")
     p.add_argument("--max-steps", type=int, default=30)
     p.add_argument("--few-shots", type=int, default=1)
     p.add_argument("--temperature", type=float, default=.7)
@@ -70,7 +72,8 @@ def configuration(args):
         files.update((args.repo / directory).rglob("*.py"))
     code = {str(path.relative_to(args.repo)): sha(path) for path in sorted(files)}
     packages = {}
-    for package in ("numpy", "torch", "sentence-transformers", "transformers", "chromadb", "gym", "openai"):
+    for package in ("numpy", "torch", "sentence-transformers", "transformers", "chromadb", "gym", "openai",
+                    "fast-downward-textworld"):
         try:
             packages[package] = version(package)
         except PackageNotFoundError:
@@ -103,17 +106,20 @@ def plan(manifest):
     folds = []
     for config in configs:
         counts = {part: len(ids) for part, ids in config["split"].items()}
-        schedules = {"support": counts["support"],
+        expert_support = config["support_source"] == "verified_expert"
+        schedules = {"support": 0 if expert_support else counts["support"],
             "static_collection_upper_bound": (counts["fit"] + counts["dev"]) * config["repeats"] * (k+1),
             "dynamic_collection_upper_bound": (counts["fit"] + counts["dev"]) * config["repeats"] * (k+1),
             "dynamic_evaluation": 3 * counts["test"]}
         folds.append({"fold": config["fold"], "partition_counts": counts, "team_schedules": schedules,
+                      "verified_support_plans": counts["support"] if expert_support else 0,
                       "total_team_schedules_upper_bound": sum(schedules.values())})
     return {"schema": SCHEMA, "folds": folds, "primary_metric": "progress", "secondary_metric": "success",
         "test_tasks": sum(f["partition_counts"]["test"] for f in folds),
         "total_team_schedules_upper_bound": sum(f["total_team_schedules_upper_bound"] for f in folds),
         "schedule_note": "Each schedule contains up to max_steps of multiple-agent LLM calls; not API-call counts.",
         "initial_memory": "new_support_only; test tasks never enter training libraries",
+        "support_source": configs[0]["support_source"],
         "training": "offline_frozen_MiniLM_features_plus_existing_single_U_MLP_and_InfoNCE",
         "writes_or_model_loads_or_service_calls": 0}
 

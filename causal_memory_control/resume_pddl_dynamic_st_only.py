@@ -9,10 +9,14 @@ from . import pddl_dynamic_st as experiment
 from .interactive_data import locked, sha
 from .run_pddl_dynamic_st import SCHEMA, offline_models, output_lock
 
-# The original collector and new resume entry use the same artifact schema.
-# This specific original hash predates the optional train/evaluate arm selection.
 COLLECTOR = "causal_memory_control/pddl_dynamic_st.py"
 ORIGINAL_COLLECTOR_SHA = "f06d0a7bf583d209a85ee9478b1a73158cfa85627beba915309cc93d8c80a94d"
+LAUNCHER = "causal_memory_control/run_pddl_dynamic_st.py"
+# These versions used the same task and label schema before expert support.
+COMPATIBLE_INPUTS = {
+    COLLECTOR: {ORIGINAL_COLLECTOR_SHA, "42795725582af7860ded5a9dc3ce0d1ebd718a6af4e0d352cb8010cb5572fad0"},
+    LAUNCHER: {"9bcefb1d45427f13ce8309349aafb0697b65e4808e83e1085a88d7dce21cb59e"},
+}
 
 
 def registered_run(root):
@@ -56,7 +60,7 @@ def verify_runtime(configs):
         for task in config["tasks"]:
             inputs.update(task["files"])
         for relative, expected in inputs.items():
-            if relative == COLLECTOR and expected == ORIGINAL_COLLECTOR_SHA:
+            if expected in COMPATIBLE_INPUTS.get(relative, ()):
                 continue
             if sha(repo / relative) != expected:
                 raise ValueError(f"registered source changed: {relative}")

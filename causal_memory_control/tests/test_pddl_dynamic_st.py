@@ -220,6 +220,61 @@ class DynamicSTTests(unittest.TestCase):
                 self.assertEqual(experiment.read(root / "experiment_manifest.json"), manifest)
                 self.assertTrue((root / "dynamic_only_results.md").exists())
 
+    def test_verified_support_plan_seeds_a_retrievable_native_trajectory(self):
+        from causal_memory_control.interactive_envs import quiet_native_imports
+        quiet_native_imports()
+
+        class Chat:
+            def __init__(self, *args, **kwargs):
+                self.calls = self.cache_hits = 0
+
+            def __call__(self, *args, **kwargs):
+                self.calls += 1
+                return "Verified steps from the support replay."
+
+            def close(self):
+                pass
+
+        class Embedding:
+            def __init__(self, model):
+                pass
+
+            def embed_query(self, text):
+                return [1., 0., 0.]
+
+            def embed_documents(self, texts):
+                return [self.embed_query(text) for text in texts]
+
+        tasks, _ = pddl_inventory(REPO)
+        task = next(task for task in tasks if task["id"] == "pddl:barman:p06")
+        config = {"repo": str(REPO), "split": {"support": [task["id"]]}, "model": "fixture",
+                  "endpoint": "http://invalid.test/v1", "embedding_model": "fixture",
+                  "support_source": "verified_expert"}
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), \
+             mock.patch("causal_diagnostic.oracle_recipient.seeded_client.SeededCachedChat", Chat), \
+             mock.patch("mas.utils.EmbeddingFunc", Embedding):
+            root = Path(directory)
+            request = {"config": config, "task": task, "source": None, "source_sha256": {},
+                       "job": "advance", "partition": "support", "seed": 10000}
+            save(root / "request.json", request)
+            experiment.worker(root / "request.json")
+            row = experiment.validate_commit(root, request)
+            self.assertEqual(row["outcome"]["success"], 1.)
+            self.assertEqual(row["outcome"]["invalid_actions"], 0)
+            self.assertEqual(row["policy"], "verified_expert")
+            self.assertEqual(row["memory_records_after"], 1)
+            runner = NativeRunner(config, root, root / "post_memory/g-memory")
+            try:
+                trajectories, _, _ = runner.memory._retrieve_memory_raw(
+                    row["query"], successful_topk=1, failed_topk=0, insight_windows=0, threshold=0.)
+                self.assertEqual(len(trajectories), 1)
+                self.assertTrue(trajectories[0].label)
+                self.assertIn(row["trajectory"][0]["action"], trajectories[0].task_trajectory)
+            finally:
+                runner.close()
+            with self.assertRaisesRegex(ValueError, "only registered PDDL support"):
+                experiment.verified_support_episode(None, {**config, "split": {"support": []}}, task, 0)
+
     def test_real_native_pddl_hook_selects_before_exposure(self):
         from causal_memory_control.interactive_envs import quiet_native_imports
         quiet_native_imports()
