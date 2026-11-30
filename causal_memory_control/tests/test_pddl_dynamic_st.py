@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from causal_memory_control import pddl_dynamic_st as experiment
+from causal_memory_control import resume_pddl_dynamic_st_only as resume
 from causal_memory_control import run_pddl_dynamic_st as cli
 from causal_memory_control.interactive_data import digest, files_identity, pddl_inventory, save
 from causal_memory_control.interactive_runtime import NativeRunner, audit
@@ -183,6 +184,41 @@ class DynamicSTTests(unittest.TestCase):
                 (root / "evaluation/dynamic_st/task-0001/complete.json").unlink()
                 with self.assertRaises(FileNotFoundError):
                     experiment.report([config], root)
+
+    def test_resume_trains_and_evaluates_from_dynamic_labels_only(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            root, (runner_patch, worker_patch) = Path(directory).resolve(), self.pipeline_patches()
+            fold = root / "fold_00"
+            config = {**fixture(fold), "fold": 0, "endpoint": "fixture", "model": "fixture",
+                      "code_sha256": {resume.COLLECTOR: resume.ORIGINAL_COLLECTOR_SHA}, "source_sha256": {}}
+            for task in config["tasks"]:
+                task["files"] = {}
+            manifest = {"schema": cli.SCHEMA, "options": {"output_dir": str(root)},
+                        "configs": [config], "model_identity": {"digest": "fixture"}}
+            save(root / "experiment_manifest.json", manifest)
+            save(fold / "manifest.json", config)
+            with runner_patch, worker_patch, \
+                 mock.patch("causal_memory_control.semantic_features.SentenceTransformerEmbedder",
+                            side_effect=lambda *a, **kw: TinyEncoder()), \
+                 mock.patch("causal_memory_control.interactive_runtime.model_identity",
+                            return_value=manifest["model_identity"]) as model_identity:
+                experiment.support(config)
+                experiment.collect(config, "dynamic")
+                args = ["--output-dir", str(root)]
+                summary = resume.main([*args, "--stage", "coverage"])
+                self.assertEqual(summary[0]["fit"]["candidates"], 8)
+                self.assertEqual(summary[0]["dev"]["candidates"], 4)
+                resume.main([*args, "--stage", "train"])
+                model_identity.assert_not_called()
+                resume.main([*args, "--stage", "evaluate"])
+                result = resume.main([*args, "--stage", "report"])
+                self.assertEqual(result["test_task_orders"], [["7", "8"]])
+                self.assertEqual(set(result["policies"]), {"dynamic_st"})
+                self.assertFalse(result["comparisons"])
+                self.assertFalse((fold / "static_st").exists())
+                self.assertFalse((fold / "evaluation/always_use").exists())
+                self.assertEqual(experiment.read(root / "experiment_manifest.json"), manifest)
+                self.assertTrue((root / "dynamic_only_results.md").exists())
 
     def test_real_native_pddl_hook_selects_before_exposure(self):
         from causal_memory_control.interactive_envs import quiet_native_imports

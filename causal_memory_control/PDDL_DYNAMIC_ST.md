@@ -71,6 +71,20 @@ experiment=(
 
 要评测全部 60 题，在**第一次运行前**改成 `--folds 5` 和新的输出目录；单折至多 444 个 episode 的配置，五折至多 2,220 个。五折不复用已跑的单折 pilot，划分也不同。不同 order 或 seed 的重复实验也用不同目录。
 
+## 已采完动态标签时单独续跑 Dynamic ST
+
+若静态组缺少候选，且只需要一项 Dynamic ST 的动态部署成绩，可以沿用同一输出目录中的动态 fit/dev 标签和初始库。先查看候选覆盖，再训练、评测和汇总。续跑入口读取已登记的模型、设备、划分和 seed。
+
+```bash
+run_dir=causal_memory_control/results/pddl_dynamic_st_gpu2_v1
+python -m causal_memory_control.resume_pddl_dynamic_st_only --output-dir "$run_dir" --stage coverage
+python -u -m causal_memory_control.resume_pddl_dynamic_st_only --output-dir "$run_dir" --stage all
+```
+
+每折需要至少 8 个动态 fit 候选和至少 1 个动态 dev 候选。`--stage coverage` 无需模型服务。执行阶段可拆成 `train`、`evaluate` 和 `report`，其中 `train` 和 `report` 可以离线运行。服务器如果通过 `CUDA_VISIBLE_DEVICES` 选择了单卡，沿用采集时的设置。
+
+结果在 `dynamic_only_results.md` 和 `dynamic_only_results.json`，包括实际测试任务顺序、Progress、Success 和删除数量。与历史成绩比较时，先核对测试任务和顺序、初始记忆及删除规则。不同划分的均值只能做探索性参考。
+
 ## 结果和恢复
 
 ```text

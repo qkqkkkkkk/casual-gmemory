@@ -268,7 +268,7 @@ def label_rows(config, mode):
     return rows, hashes
 
 
-def train(config):
+def train(config, *, modes=("static", "dynamic")):
     from .csm_st_worker import dedup_identity
     from .estimator import PotentialOutcomeExample
     from .runtime_gate import save_gate_checkpoint
@@ -281,7 +281,7 @@ def train(config):
         identity = dedup_identity(encoder, {"model": config["embedding_model"], "revision": None, "chunk_tokens": 192})
         locked(root / "semantic_identity.json", identity)
         builder = SemanticTeamFeatureBuilder(encoder)
-        for mode in ("static", "dynamic"):
+        for mode in modes:
             rows, hashes = label_rows(config, mode)
             target = root / (mode + "_st")
             provenance = {"config_digest": digest(config), "label_sha256": hashes, "encoder_identity": identity}
@@ -324,7 +324,7 @@ def train(config):
                 feature_config={"encoder": encoder.config()}, training_metadata=metadata)
 
 
-def evaluate(config):
+def evaluate(config, *, arms=ARMS):
     from .csm_st_worker import dedup_identity
     from .semantic_features import SentenceTransformerEmbedder
 
@@ -334,7 +334,7 @@ def evaluate(config):
         identity = dedup_identity(encoder, {"model": config["embedding_model"], "revision": None, "chunk_tokens": 192})
         if identity != read(root / "semantic_identity.json"):
             raise ValueError("semantic encoder weights changed since training")
-    for arm in ARMS:
+    for arm in arms:
         checkpoint = None if arm == "always_use" else root / arm / "checkpoint.json"
         if checkpoint:
             mode = arm.removesuffix("_st")
@@ -358,9 +358,9 @@ def paired_delta(baseline, values, *, seed=71):
         "tied": sum(v == 0 for v in deltas), "n": len(deltas)}
 
 
-def report(configs, destination):
+def report(configs, destination, *, arms=ARMS):
     """Reject partial/misaligned evaluation instead of shrinking denominators."""
-    all_rows = {arm: [] for arm in ARMS}
+    all_rows = {arm: [] for arm in arms}
     task_info, seen, sources = {}, set(), {}
     for config in configs:
         root = Path(config["output_dir"])
@@ -370,7 +370,7 @@ def report(configs, destination):
             raise ValueError("test task repeated across folds")
         seen.update(ids)
         task_info.update({t["id"]: t for t in config["tasks"]})
-        for arm in ARMS:
+        for arm in arms:
             source = initial
             checkpoint = None if arm == "always_use" else root / arm / "checkpoint.json"
             for index, task_id in enumerate(ids):
@@ -403,20 +403,27 @@ def report(configs, destination):
                 "success": statistics.mean(r["outcome"]["success"] for r in rows if task_info[r["task_id"]]["domain"] == domain)}
                 for domain in sorted({task_info[r["task_id"]]["domain"] for r in rows})}}
     for base, arm in (("always_use", "static_st"), ("always_use", "dynamic_st"), ("static_st", "dynamic_st")):
+        if base not in all_rows or arm not in all_rows:
+            continue
         result["comparisons"][arm + "_minus_" + base] = {
             metric: paired_delta([r["outcome"][metric] for r in all_rows[base]],
                                  [r["outcome"][metric] for r in all_rows[arm]])
             for metric in ("progress", "success")}
     destination = Path(destination)
-    save(destination / "comparison.json", result)
+    report_name = "comparison" if arms == ARMS else "dynamic_only_results"
+    if arms != ARMS:
+        result["memory_initialization"] = "registered_support_M0_then_dynamic_updates"
+        result["ci_method"] = None
+        result["test_task_orders"] = [config["order"]["test"] for config in configs]
+    save(destination / (report_name + ".json"), result)
     lines = ["# PDDL Dynamic ST", "", f"Test tasks: {len(seen)} ({result['evaluation_design']}).", "",
              "| Policy | Progress (%) | Success (%) | Drops |", "| --- | ---: | ---: | ---: |"]
     for arm, values in result["policies"].items():
         lines.append(f"| {arm} | {100*values['progress']:.2f} | {100*values['success']:.2f} | {values['drop_count']} |")
-    effect = result["comparisons"]["dynamic_st_minus_static_st"]["progress"]
-    lines += ["", f"Dynamic ST − Static ST Progress: {effect['delta_pp']:+.2f} pp; "
-              f"95% paired bootstrap CI [{effect['ci95_pp'][0]:+.2f}, {effect['ci95_pp'][1]:+.2f}] pp.", "",
-              "Intervals are descriptive for the registered task order: evolving histories couple tasks. "
-              "A single split/order is a pilot, not evidence of a universal improvement.", ""]
-    (destination / "comparison.md").write_text("\n".join(lines))
+    if arms == ARMS:
+        effect = result["comparisons"]["dynamic_st_minus_static_st"]["progress"]
+        lines += ["", f"Dynamic ST − Static ST Progress: {effect['delta_pp']:+.2f} pp; "
+                  f"95% paired bootstrap CI [{effect['ci95_pp'][0]:+.2f}, {effect['ci95_pp'][1]:+.2f}] pp.", "",
+                  "Intervals describe the registered task order. Evolving histories couple tasks."]
+    (destination / (report_name + ".md")).write_text("\n".join([*lines, ""]))
     return result
