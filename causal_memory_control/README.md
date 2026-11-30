@@ -1,5 +1,9 @@
 # Team-Level Causal Memory Gate
 
+PDDL 动态训练 ST 的独立入口：`python -m causal_memory_control.run_pddl_dynamic_st --plan-only`。
+冻结 M₀ 与逐题更新记忆两组均以 Progress 训练，并在独立更新的测试记忆中比较 Always Use、Static ST 和 Dynamic ST。
+运行、恢复和 12 题 pilot / 60 题五折协议见 [PDDL_DYNAMIC_ST.md](PDDL_DYNAMIC_ST.md)。
+
 The shared FEVER/HotpotQA comparison entry point is
 `python -m causal_memory_control.run_gate_matrix` with `--dataset hotpotqa`
 or `--dataset fever`.

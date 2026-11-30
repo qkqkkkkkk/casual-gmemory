@@ -261,7 +261,7 @@ class NativeRunner:
             "persist_dir": str(self.memory_dir), "read_only": not writable, "hop": 1},
             llm_model=self.client, embedding_func=EmbeddingFunc(config["embedding_model"]))
 
-    def run(self, task, seed, drops=(), *, expected=None):
+    def run(self, task, seed, drops=(), *, expected=None, select_drops=None):
         import numpy as np
         from mas.reasoning import ReasoningIO
         from tasks.mas_workflow.macnet.graph_mas import MacNet
@@ -274,6 +274,8 @@ class NativeRunner:
 
         if expected is not None:
             self.remember_retrieval(expected)
+        if select_drops is not None and (drops or expected is not None):
+            raise ValueError("online selection requires an unfiltered, independent episode")
         reference = self._retrieval_references.get(task["id"])
         random.seed(seed)
         np.random.seed(seed)
@@ -295,6 +297,7 @@ class NativeRunner:
                                else ExposureAction.KEEP, reason="registered_fixed_action")
 
             def filter_retrieval(gate, result, **kwargs):
+                nonlocal drops
                 if getattr(gate, "retrieval_calls", 0):
                     raise ValueError("only one retrieval per episode is registered")
                 gate.retrieval_calls = 1
@@ -302,6 +305,15 @@ class NativeRunner:
                     query_task=kwargs["query_task"], task_state=kwargs.get("task_state", ""),
                     root=self.root, task_id=task["id"], seed=seed, drops=drops)
                 gate.raw_candidates = candidate_rows(gate.adapter.adapt(result))
+                if select_drops is not None:
+                    # Score the actual pre-exposure list in this policy's own
+                    # evolving library. No preliminary rollout is necessary.
+                    drops = tuple(select_drops({"task_id": task["id"],
+                        "task_config": {k: v for k, v in task_config.items() if k != "few_shots"},
+                        "query": kwargs["query_task"], "state": kwargs.get("task_state", ""),
+                        "candidates": gate.raw_candidates, "exposure_count": len(gate.exposure_agent_ids)}))
+                    if not set(drops) <= {r["memory_id"] for r in gate.raw_candidates}:
+                        raise ValueError("online selector returned an unavailable memory")
                 filtered = super().filter_retrieval(result, **kwargs)
                 if reference and gate._retrieval_fingerprint != reference["retrieval_fingerprint"]:
                     raise ValueError(f"original retrieval fingerprint changed before exposure: task={task['id']}")
