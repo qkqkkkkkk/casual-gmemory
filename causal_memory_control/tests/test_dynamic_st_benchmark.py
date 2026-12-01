@@ -1,6 +1,6 @@
 """Exercise frozen replay, native updates, and resuming the paired stream."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from causal_diagnostic.oracle_recipient.seeded_client import SeededCachedChat
 from causal_memory_control import dynamic_st_stream as stream
 from causal_memory_control import run_dynamic_st_benchmark as cli
 from causal_memory_control.interactive_data import alf_inventory, save, sha
@@ -16,9 +17,8 @@ from causal_memory_control.tests.test_online_st_benchmark import FixedEmbedding
 from causal_memory_control.tests.test_semantic_jev import TinyEncoder
 
 
-class FixtureChat:
-    def __init__(self, *args, **kwargs):
-        pass
+class FixtureChat(SeededCachedChat):
+    """Use the real constructor and cache setup, with local fake responses."""
 
     def __call__(self, messages, **kwargs):
         system = str(messages[0].content)
@@ -27,9 +27,6 @@ class FixtureChat:
         if "Finish[" in system:
             return "Finish[Paris]"
         return "look"
-
-    def close(self):
-        pass
 
 
 def spec(name, *, data=None, tasks=None):
@@ -45,11 +42,13 @@ def spec(name, *, data=None, tasks=None):
 def seed_library(path):
     from mas.memory.mas_memory.GMemory import GMemory
 
-    memory = GMemory(namespace="g-memory", global_config={"working_dir": str(path.parent),
-        "persist_dir": str(path), "read_only": False}, llm_model=FixtureChat(), embedding_func=FixedEmbedding(None))
-    memory.init_task_context("support marker", "support marker initial state")
-    memory.move_memory_state("remember this marker", "support feedback", reward=1.)
-    memory.save_task_context(True)
+    with closing(FixtureChat("fixture", path.parent / "support_responses.sqlite",
+                             experiment_seed=10000, api_base="http://localhost:1/v1")) as client:
+        memory = GMemory(namespace="g-memory", global_config={"working_dir": str(path.parent),
+            "persist_dir": str(path), "read_only": False}, llm_model=client, embedding_func=FixedEmbedding(None))
+        memory.init_task_context("support marker", "support marker initial state")
+        memory.move_memory_state("remember this marker", "support feedback", reward=1.)
+        memory.save_task_context(True)
     return memory
 
 
@@ -119,16 +118,17 @@ class DynamicBenchmarkTest(unittest.TestCase):
                 tasks, _ = alf_inventory(cli.ROOT)
                 task = next(t for t in tasks if t["official_split"] == "train")
                 configs.append((spec("alfworld", tasks={task["id"]: task}), task["id"]))
-            client = FixtureChat()
-            client.branch_errors = 0
-            for config, key in configs:
-                name = config["dataset"]
-                module, (task,) = stream.batch_tasks(config, [key])
-                memory = seed_library(root / name / "g-memory")
-                row = stream.collect_one(config, task, memory, client, module, root, stream.FixedGate().adapter)
-                self.assertEqual(row["metric"], "Answer F1" if name == "hotpotqa" else "Success")
-                self.assertEqual(len(row["q_drop"]), 1)
-                self.assertEqual(memory.memory_size, 2)
+            with closing(FixtureChat("fixture", root / "responses.sqlite",
+                                     experiment_seed=0, api_base="http://localhost:1/v1")) as client:
+                client.branch_errors = 0
+                for config, key in configs:
+                    name = config["dataset"]
+                    module, (task,) = stream.batch_tasks(config, [key])
+                    memory = seed_library(root / name / "g-memory")
+                    row = stream.collect_one(config, task, memory, client, module, root, stream.FixedGate().adapter)
+                    self.assertEqual(row["metric"], "Answer F1" if name == "hotpotqa" else "Success")
+                    self.assertEqual(len(row["q_drop"]), 1)
+                    self.assertEqual(memory.memory_size, 2)
 
     def test_normalized_partitions_exclude_overlap_and_pilot_is_deterministic(self):
         args = cli.parse_args(["--output-dir", "unused", "--fit-tasks", "2", "--dev-tasks", "1"])

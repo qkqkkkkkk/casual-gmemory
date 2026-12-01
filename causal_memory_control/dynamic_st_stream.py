@@ -246,7 +246,9 @@ def batch_worker(request_path):
 
     rows = []
     with ExitStack() as stack:
-        client = stack.enter_context(closing(TrackedChat(spec["model"], root / "responses.sqlite", api_base=spec["endpoint"])))
+        seed = spec["diagnostic_seed"] if collecting else spec["evaluation_seed"]
+        client = stack.enter_context(closing(TrackedChat(spec["model"], root / "responses.sqlite",
+                                                        api_base=spec["endpoint"], experiment_seed=seed)))
         embedding = EmbeddingFunc(spec["embedding_model"])
         paths = {arm: pending / arm / "g-memory" for arm in arms}
         memories = {arm: GMemory(namespace="g-memory", global_config={"working_dir": str(path.parent),
