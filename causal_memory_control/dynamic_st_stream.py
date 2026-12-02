@@ -248,7 +248,7 @@ def batch_worker(request_path):
     with ExitStack() as stack:
         seed = spec["diagnostic_seed"] if collecting else spec["evaluation_seed"]
         client = stack.enter_context(closing(TrackedChat(spec["model"], root / "responses.sqlite",
-                                                        api_base=spec["endpoint"], experiment_seed=seed)))
+            api_base=request.get("endpoint", spec["endpoint"]), experiment_seed=seed)))
         embedding = EmbeddingFunc(spec["embedding_model"])
         paths = {arm: pending / arm / "g-memory" for arm in arms}
         memories = {arm: GMemory(namespace="g-memory", global_config={"working_dir": str(path.parent),
@@ -325,7 +325,7 @@ def read_batches(path, ids, identity, initial_hashes, arms):
     return rows, batches, previous
 
 
-def stream(root, spec, stage, initial, *, execute=True):
+def stream(root, spec, stage, initial, *, execute=True, endpoint=None):
     from .interactive_progress import run_logged
 
     collecting = stage == "collect"
@@ -351,7 +351,8 @@ def stream(root, spec, stage, initial, *, execute=True):
                 clone_memory(source, pending / arm / "g-memory")
             request = pending / "request.json"
             save(request, {"manifest": str(root / "manifest.json"), "spec_digest": digest(spec),
-                "stage": stage, "ids": part, "start": start, "total": len(ids), "checkpoint_sha256": checkpoint})
+                "stage": stage, "ids": part, "start": start, "total": len(ids), "checkpoint_sha256": checkpoint,
+                "endpoint": endpoint or spec["endpoint"]})
             run_logged([sys.executable, "-u", "-m", "causal_memory_control.run_dynamic_st_benchmark",
                         "--worker-request", str(request)], root / "logs" / f"{stage}.log", cwd=spec["repo"])
             completed = read(pending / "rows.json")
@@ -369,7 +370,8 @@ def stream(root, spec, stage, initial, *, execute=True):
                 if not memory_hashes[arm]:
                     raise ValueError(f"empty memory checkpoint for {arm}")
             save(pending / "commit.json", {"identity": input_hash, "parent_memory_sha256": previous,
-                "memory_sha256": memory_hashes, "rows_sha256": sha(pending / "rows.json")})
+                "memory_sha256": memory_hashes, "rows_sha256": sha(pending / "rows.json"),
+                "rollout_endpoint": endpoint or spec["endpoint"]})
             target = path / f"batch-{start+len(part):06d}"
             pending.rename(target)
             previous = memory_hashes

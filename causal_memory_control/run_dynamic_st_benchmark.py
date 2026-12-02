@@ -23,6 +23,12 @@ ROOT = Path(__file__).resolve().parents[1]
 RESULTS = Path("causal_memory_control/results")
 STAGES = ("collect", "train", "evaluate", "report")
 HOST_KEYS = ("graph_type", "node_num", "successful_topk", "insights_topk", "threshold")
+# The seed-fixed runner used for existing full collections has the same
+# measurement and batch schema. Its endpoint used to be tied to its manifest.
+PRE_ENDPOINT_RESUME_SHA256 = {
+    "causal_memory_control/run_dynamic_st_benchmark.py": "b0b2861d4432aa7aada925774fcca8f12d601a06b6fedff5ac8d4c65276eeb73",
+    "causal_memory_control/dynamic_st_stream.py": "2eb6cc5a24bb19c383799dcdb90e8e507ff3e462c0b2bc5e8d5ceeffabaa17e0",
+}
 
 
 def assignment(values, parser, name):
@@ -45,6 +51,8 @@ def parse_args(argv):
     p.add_argument("--qa-source", type=Path, default=RESULTS / "full_gate_benchmark_v1")
     p.add_argument("--qa-retest", type=Path, default=RESULTS / "all_trained_gates_with_old_st_retest_v2")
     p.add_argument("--endpoint", action="append", default=[], metavar="DATASET=URL")
+    p.add_argument("--resume-endpoint", action="append", default=[], metavar="DATASET=URL",
+                   help="Route an already-started dataset to an Ollama service with exactly the same model identity")
     p.add_argument("--gpu", action="append", default=[], metavar="DATASET=INDEX_OR_UUID",
                    help="Set the Python child's CUDA visibility. GPU placement of Ollama is set when Ollama starts.")
     p.add_argument("--train-device", default="cpu")
@@ -72,6 +80,9 @@ def parse_args(argv):
             or a.diagnostic_seed + a.repeats > 2**32):
         p.error("seeds and repeat seeds must fit in uint32")
     a.endpoints = assignment(a.endpoint, p, "endpoint")
+    a.resume_endpoints = assignment(a.resume_endpoint, p, "resume-endpoint")
+    if set(a.resume_endpoints) - set(a.datasets):
+        p.error("--resume-endpoint must name a selected dataset")
     a.gpus = assignment(a.gpu, p, "gpu")
     return a
 
@@ -253,7 +264,7 @@ def initial_memory(root, spec, *, create):
     return memory
 
 
-def dataset_job(manifest, stage):
+def dataset_job(manifest, stage, endpoint=None):
     from .interactive_runtime import model_identity
 
     root, spec = manifest.parent, stream.read(manifest)
@@ -262,13 +273,19 @@ def dataset_job(manifest, stage):
         initial = initial_memory(root, spec, create=stage in ("all", "collect"))
         stages = STAGES if stage == "all" else (stage,)
         if any(s in ("collect", "evaluate") for s in stages):
-            locked(root / "model_identity.json", model_identity(spec["endpoint"], spec["model"]))
+            lock_path = root / "model_identity.json"
+            if endpoint is not None and not lock_path.is_file():
+                raise ValueError("--resume-endpoint requires a previously registered Ollama model identity")
+            identity = model_identity(endpoint or spec["endpoint"], spec["model"])
+            if endpoint is not None and stream.read(lock_path) != identity:
+                raise ValueError(f"{endpoint} serves a different Ollama model digest or configuration; use the original model")
+            locked(lock_path, identity)
         for step in stages:
             progress = root / "progress.json"
             save(progress, {"stage": step, "status": "running"})
             try:
                 if step == "collect":
-                    rows = stream.stream(root, spec, step, initial)
+                    rows = stream.stream(root, spec, step, initial, endpoint=endpoint)
                     coverage = stream.label_coverage(rows, spec)
                     save(root / "coverage.json", coverage)
                     print(json.dumps(coverage, ensure_ascii=False), flush=True)
@@ -280,7 +297,7 @@ def dataset_job(manifest, stage):
                     if (meta["spec_digest"] != digest(spec) or meta["labels_digest"] !=
                             digest(stream.stream(root, spec, "collect", initial, execute=False))):
                         raise ValueError("Dynamic ST checkpoint does not match the registered collection")
-                    stream.stream(root, spec, step, initial)
+                    stream.stream(root, spec, step, initial, endpoint=endpoint)
                 else:
                     stream.report(root, spec, stream.stream(root, spec, "evaluate", initial, execute=False))
             except BaseException as exc:
@@ -289,7 +306,7 @@ def dataset_job(manifest, stage):
             save(progress, {"stage": step, "status": "completed"})
 
 
-def run_parallel(root, specs, stage, jobs):
+def run_parallel(root, specs, stage, jobs, *, endpoints):
     queue, running, status = deque(specs), {}, {}
     (root / "logs").mkdir(exist_ok=True)
 
@@ -309,9 +326,12 @@ def run_parallel(root, specs, stage, jobs):
                     env["CUDA_VISIBLE_DEVICES"] = "" if specs[name]["gpu"] == "cpu" else specs[name]["gpu"]
                     env.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
                 log = root / "logs" / f"{name}.log"
+                command = [sys.executable, "-u", "-m", "causal_memory_control.run_dynamic_st_benchmark",
+                           "--dataset-job", str(root / name / "manifest.json"), stage]
+                if name in endpoints:
+                    command.append(endpoints[name])
                 with log.open("ab") as handle:
-                    child = subprocess.Popen([sys.executable, "-u", "-m", "causal_memory_control.run_dynamic_st_benchmark",
-                        "--dataset-job", str(root / name / "manifest.json"), stage], cwd=ROOT,
+                    child = subprocess.Popen(command, cwd=ROOT,
                         env=env, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True)
                 running[name] = child
                 print(f"{name}: PID {child.pid}, log {log}", flush=True)
@@ -335,25 +355,50 @@ def run_parallel(root, specs, stage, jobs):
     return status
 
 
+def registered_spec(path, proposed):
+    if not path.exists():
+        return proposed
+    original = stream.read(path)
+    if original == proposed:
+        return original
+    old_code, new_code = original["implementation_sha256"], proposed["implementation_sha256"]
+    compatible = dict(new_code)
+    for key, legacy in PRE_ENDPOINT_RESUME_SHA256.items():
+        if old_code.get(key) == legacy:
+            compatible[key] = legacy
+    if original != {**proposed, "implementation_sha256": compatible}:
+        raise ValueError(f"registered input/configuration changed: {path}; keep the original --endpoint settings")
+    # The original digest still identifies all completed rows and snapshots.
+    return original
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "--worker-request":
         offline_models()
         return stream.batch_worker(argv[1])
     if argv and argv[0] == "--dataset-job":
-        return dataset_job(Path(argv[1]), argv[2])
+        return dataset_job(Path(argv[1]), *argv[2:])
     args = parse_args(argv)
     root = args.output_dir.resolve()
     specs = {name: prepare(args, name) for name in args.datasets}
     plan = {name: describe(spec) for name, spec in specs.items()}
     if args.stage == "plan":
+        for name, url in args.resume_endpoints.items():
+            plan[name]["resume_endpoint"] = url
         print(json.dumps(plan, indent=2, ensure_ascii=False))
         return plan
     with output_lock(root):
+        for name in args.resume_endpoints:
+            if not (root / name / "model_identity.json").is_file():
+                raise ValueError(f"{name}: --resume-endpoint requires an existing started run at {root}")
         for name, spec in specs.items():
-            locked(root / name / "manifest.json", spec)
-        status = run_parallel(root, specs, args.stage, args.parallel)
-        save(root / "last_run.json", {"stage": args.stage, "exit_codes": status})
+            path = root / name / "manifest.json"
+            specs[name] = registered_spec(path, spec)
+            locked(path, specs[name])
+        status = run_parallel(root, specs, args.stage, args.parallel, endpoints=args.resume_endpoints)
+        save(root / "last_run.json", {"stage": args.stage, "exit_codes": status,
+             "endpoints": {name: args.resume_endpoints.get(name, spec["endpoint"]) for name, spec in specs.items()}})
         if args.stage in ("all", "report"):
             results = {name: stream.read(root / name / "comparison.json")
                        for name in stream.METRICS if (root / name / "comparison.json").is_file()}

@@ -48,6 +48,39 @@ dynamic_st=(
 
 中断后可用同一配置和阶段恢复。每个数据集有独立的进度、进程、回复缓存和批次提交。完整批次的结果和最新记忆快照用于续跑，未提交批次从上个快照重建，已缓存的命中仍可复用。其他数据集可以继续执行，即使一路报错。
 
+## 给已经开始的采集换 GPU
+
+当前安排为 ALFWorld 继续使用 GPU 2 和 `11452`，HotpotQA 移到 GPU 4 的 `11454`，FEVER 移到 GPU 7 的 `11456`。确认卡可以使用且两端口空闲后，在两个独立终端各启动一个 Ollama 服务。
+
+```bash
+# 终端 1，HotpotQA
+CUDA_VISIBLE_DEVICES="$(nvidia-smi -i 4 --query-gpu=uuid --format=csv,noheader)" \
+OLLAMA_HOST=127.0.0.1:11454 \
+OLLAMA_MODELS=/mnt/mydata/hjq/ollama/models \
+OLLAMA_NUM_PARALLEL=1 ollama serve
+```
+
+```bash
+# 终端 2，FEVER
+CUDA_VISIBLE_DEVICES="$(nvidia-smi -i 7 --query-gpu=uuid --format=csv,noheader)" \
+OLLAMA_HOST=127.0.0.1:11456 \
+OLLAMA_MODELS=/mnt/mydata/hjq/ollama/models \
+OLLAMA_NUM_PARALLEL=1 ollama serve
+```
+
+等要迁移的采集提交一批，再对原采集启动器按一次 Ctrl+C，等待它退出后更新代码。保留原数组中的 `--endpoint`、输出目录、任务划分和其他参数，通过 `--resume-endpoint` 指定续跑地址。
+
+```bash
+routed_st=(
+  "${full_st[@]}"
+  --resume-endpoint hotpotqa=http://127.0.0.1:11454/v1
+  --resume-endpoint fever=http://127.0.0.1:11456/v1
+)
+"${routed_st[@]}" --stage collect
+```
+
+新服务必须提供同一个模型 digest 和 Ollama 模板、参数配置。通过校验后，续跑从最近一次提交恢复，每批记录使用过的实际地址。后续如果也想在这些卡上评测，沿用 `routed_st` 执行 `--stage evaluate`。
+
 ```text
 last_run.json                最近各进程退出状态
 comparison.json              三数据集结果（all/report）

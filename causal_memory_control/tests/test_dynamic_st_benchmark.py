@@ -80,7 +80,7 @@ class DynamicBenchmarkTest(unittest.TestCase):
             calls = []
 
             def worker(command, *_args, **_kwargs):
-                calls.append(command[-1])
+                calls.append(stream.read(command[-1])["endpoint"])
                 stream.batch_worker(command[-1])
                 if len(calls) == 2:
                     raise KeyboardInterrupt
@@ -90,21 +90,44 @@ class DynamicBenchmarkTest(unittest.TestCase):
                     stream.stream(root, config, "collect", initial)
                 self.assertTrue((root / "collect/batch-000005/commit.json").is_file())
                 self.assertFalse((root / "collect/batch-000010").exists())
-                rows = stream.stream(root, config, "collect", initial)
+                first_commit = sha(root / "collect/batch-000005/commit.json")
+                route = "http://localhost:2/v1"
+                rows = stream.stream(root, config, "collect", initial, endpoint=route)
                 self.assertEqual(len(rows), 10)
-                self.assertEqual(len(calls), 3)
+                self.assertEqual(calls, [config["endpoint"], config["endpoint"], route])
+                self.assertEqual(sha(root / "collect/batch-000005/commit.json"), first_commit)
+                self.assertEqual(stream.read(root / "collect/batch-000010/commit.json")["rollout_endpoint"], route)
                 self.assertEqual([r["memory_records_before"] for r in rows], list(range(1, 11)))
                 self.assertEqual(len(rows[0]["repeats"][0]["single_drop"]), 1)
                 self.assertEqual(stream.label_coverage(rows, config)["fit"]["candidates"], 8)
                 self.assertEqual(support.memory_size, 1)
                 stream.train(root, config, rows)
-                evaluated = stream.stream(root, config, "evaluate", initial)
+                evaluated = stream.stream(root, config, "evaluate", initial, endpoint=route)
                 self.assertEqual([r["task_id"] for r in evaluated], ["11", "12"])
                 for arm in stream.ARMS:
                     self.assertEqual([r[arm]["memory_records_before"] for r in evaluated], [1, 2])
                 result = stream.report(root, config, evaluated)
                 self.assertEqual(result["metrics"]["Accuracy"]["delta_pp"], 0.)
-                self.assertEqual(len(calls), 4)
+                self.assertEqual(calls[-1], route)
+
+    def test_old_manifest_resume_keeps_digest_and_rejects_different_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "manifest.json"
+            original = {**spec("fever"), "implementation_sha256": {**cli.PRE_ENDPOINT_RESUME_SHA256,
+                                                                  "unrelated.py": "unchanged"}}
+            save(path, original)
+            proposed = {**original, "implementation_sha256": {**dict.fromkeys(cli.PRE_ENDPOINT_RESUME_SHA256, "new"),
+                                                               "unrelated.py": "unchanged"}}
+            self.assertEqual(cli.registered_spec(path, proposed), original)
+            with self.assertRaisesRegex(ValueError, "registered input/configuration changed"):
+                cli.registered_spec(path, {**proposed, "endpoint": "http://localhost:2/v1"})
+            with mock.patch.object(cli, "initial_memory"), mock.patch.object(stream, "stream") as rollout, \
+                 mock.patch("causal_memory_control.interactive_runtime.model_identity", return_value={"digest": "different"}):
+                save(root / "model_identity.json", {"digest": "original"})
+                with self.assertRaisesRegex(ValueError, "different Ollama model"):
+                    cli.dataset_job(path, "collect", "http://localhost:2/v1")
+                rollout.assert_not_called()
 
     def test_hotpotqa_uses_answer_f1_and_alfworld_uses_explicit_success(self):
         chat, embedding = self.patches()
