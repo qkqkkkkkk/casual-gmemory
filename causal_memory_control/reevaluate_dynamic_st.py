@@ -1,4 +1,4 @@
-"""Evaluate a trained Dynamic ST with the positive_unlimited deployment rule."""
+"""Evaluate a trained Dynamic ST with an unlimited, zero-threshold deletion rule."""
 
 from __future__ import annotations
 
@@ -18,10 +18,13 @@ from . import run_dynamic_st_benchmark as original
 from .interactive_data import digest, files_identity, locked, save, sha
 from .interactive_runtime import clone_memory
 from .run_pddl_dynamic_st import offline_models, output_lock
-from .st_policy import policy_spec
+from .st_policy import policy_spec, validate_st_checkpoint
 
 RULE = "positive_unlimited"
+NEGATIVE_RULE = "negative_unlimited"
 ARM = "dynamic_st"
+# Keep the registered identity of existing positive_unlimited evaluation batches.
+LEGACY_RUNNER_SHA256 = "a94694f8fa4e6dcf2f42618591e7bf5ec00c18ab915feae1ecfb1880a96fdee5"
 
 
 def copy_cache(source, destination):
@@ -35,7 +38,7 @@ def copy_cache(source, destination):
         pending.rename(destination)
 
 
-def prepare(source, output):
+def prepare(source, output, *, rule=RULE):
     original.separate(output, source)
     manifest = source / "manifest.json"
     spec = stream.read(manifest)
@@ -60,12 +63,32 @@ def prepare(source, output):
     if metadata["spec_digest"] != digest(spec) or metadata["test_task_ids"] != spec["split"]["test"]:
         raise ValueError("Dynamic ST checkpoint does not match the original evaluation")
     baseline_commits = sorted((source / "evaluate").glob("batch-*/commit.json"))
+    policy = policy_spec(RULE, dataset)
+    if rule == NEGATIVE_RULE:
+        policy.update(rule=rule, keep_condition="predicted_U >= 0", drop_condition="predicted_U < 0")
+    runner_sha = sha(__file__)
+    output_manifest = output / "manifest.json"
+    if (rule == RULE and output_manifest.is_file()
+            and stream.read(output_manifest).get("runner_sha256") == LEGACY_RUNNER_SHA256):
+        runner_sha = LEGACY_RUNNER_SHA256
     identity = {"source": str(source), "source_manifest_sha256": sha(manifest), "checkpoint_sha256": sha(checkpoint),
         "model_identity": stream.read(source / "model_identity.json"), "initial_memory_sha256": files_identity(initial),
         "baseline_commits": {p.parent.name: sha(p) for p in baseline_commits},
-        "policy": policy_spec(RULE, spec["dataset"]), "runner_sha256": sha(__file__)}
+        "policy": policy, "runner_sha256": runner_sha}
     recorded_endpoint = stream.read(baseline_commits[-1]).get("rollout_endpoint", spec["endpoint"])
     return spec, initial, baseline, identity, recorded_endpoint
+
+
+def load_gate(checkpoint, cache, rule, dataset):
+    if rule == NEGATIVE_RULE:
+        from .runtime_gate import GMemoryExposureGate
+
+        validate_st_checkpoint(checkpoint)
+        return GMemoryExposureGate.from_checkpoint(checkpoint, mode="learned", semantic_cache_path=cache,
+                                                    kappa=0., delta=0., max_drops=None)
+    from .native_st_gate import load_semantic_st_gate
+
+    return load_semantic_st_gate(checkpoint, semantic_cache_path=cache, deletion_rule=rule, dataset=dataset)
 
 
 def batch_worker(path):
@@ -78,11 +101,11 @@ def batch_worker(path):
     from .gmemory_adapter import GMemoryRetrievalAdapter
     from .insight_metadata import load_insight_catalog
     from .interactive_progress import show_progress
-    from .native_st_gate import load_semantic_st_gate
 
     request = stream.read(path)
     output, source, pending = Path(request["output"]), Path(request["source"]), path.parent
     spec = stream.read(source / "manifest.json")
+    rule = stream.read(output / "manifest.json")["policy"]["rule"]
     checkpoint = source / "dynamic_st/checkpoint.json"
     if digest(spec) != request["spec_digest"] or sha(checkpoint) != request["checkpoint_sha256"]:
         raise ValueError("source configuration or Dynamic ST checkpoint changed")
@@ -109,8 +132,7 @@ def batch_worker(path):
     rows = []
     with closing(TrackedChat(spec["model"], output / "responses.sqlite", api_base=request["endpoint"],
                              experiment_seed=seed)) as client, \
-         closing(load_semantic_st_gate(checkpoint, semantic_cache_path=output / "semantic.sqlite",
-                                        deletion_rule=RULE, dataset=spec["dataset"])) as gate:
+         closing(load_gate(checkpoint, output / "semantic.sqlite", rule, spec["dataset"])) as gate:
         actual_encoder = dedup_identity(gate.feature_builder.embedder, stream.encoder_spec(spec))
         if actual_encoder != stream.read(checkpoint)["training_metadata"]["encoder_identity"]:
             raise ValueError("deployment encoder differs from the training encoder")
@@ -133,7 +155,7 @@ def batch_worker(path):
                     raise ValueError("first test outcome diverged under identical exposure")
             row.update(memory_records_before=before, memory_records_after=memory.memory_size)
             rows.append(row)
-            show_progress(f"{spec['dataset']} {RULE}", index + 1, request["total"], str(task["id"]))
+            show_progress(f"{spec['dataset']} {rule}", index + 1, request["total"], str(task["id"]))
     save(pending / "rows.json", rows)
 
 
@@ -205,7 +227,7 @@ def report(output, spec, baseline, rows, policy):
         "always_use_source": "original completed dynamic evaluation", "tasks_with_drop": sum(bool(n) for n in drops),
         "total_drops": sum(drops), "max_drops_per_task": max(drops), "test_task_order": spec["split"]["test"]}
     save(output / "comparison.json", result)
-    lines = [f"# {spec['dataset']} Dynamic ST with {RULE}", "",
+    lines = [f"# {spec['dataset']} Dynamic ST with {policy['rule']}", "",
              f"Test tasks: {len(rows)}. Tasks with a DROP: {result['tasks_with_drop']}. Total drops: {sum(drops)}.", "",
              "| Metric | Always Use (%) | Dynamic ST (%) | Delta (pp) |", "| --- | ---: | ---: | ---: |"]
     for name, metric in metrics.items():
@@ -227,14 +249,16 @@ def main(argv=None):
     parser.add_argument("--source-dir", type=Path, required=True, help="Completed dataset directory, e.g. full_v1/hotpotqa")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--endpoint", help="Override the original evaluation endpoint with an identical model replica")
+    parser.add_argument("--deletion-rule", choices=(RULE, NEGATIVE_RULE), default=RULE,
+                        help="Drop all candidates with predicted U <= 0 (default) or strictly U < 0")
     parser.add_argument("--stage", choices=("all", "plan", "evaluate", "report"), default="all")
     args = parser.parse_args(argv)
     source, output = args.source_dir.resolve(), args.output_dir.resolve()
-    spec, initial, baseline, identity, recorded_endpoint = prepare(source, output)
+    spec, initial, baseline, identity, recorded_endpoint = prepare(source, output, rule=args.deletion_rule)
     endpoint = args.endpoint or recorded_endpoint
     if args.stage == "plan":
         plan = {"dataset": spec["dataset"], "test_tasks": len(baseline), "new_team_episodes_at_most": len(baseline),
-                "rule": RULE, "endpoint": endpoint, "always_use": "reuse completed paired evaluation"}
+                "rule": args.deletion_rule, "endpoint": endpoint, "always_use": "reuse completed paired evaluation"}
         print(json.dumps(plan, indent=2, ensure_ascii=False))
         return plan
 

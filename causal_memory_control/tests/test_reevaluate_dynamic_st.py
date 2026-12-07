@@ -1,6 +1,7 @@
-"""Reevaluate a completed HotpotQA stream with the historical ST rule."""
+"""Reevaluate a completed dynamic stream with either zero-threshold rule."""
 
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 import io
 import logging
 import os
@@ -65,6 +66,8 @@ class DynamicSTReevaluationTest(unittest.TestCase):
                 self.assertEqual(plan["endpoint"], endpoint)
                 self.assertEqual(plan["new_team_episodes_at_most"], 3)
                 self.assertFalse(output.exists())
+                _, _, _, legacy_identity, _ = cli.prepare(source, output)
+                save(output / "manifest.json", {**legacy_identity, "runner_sha256": cli.LEGACY_RUNNER_SHA256})
 
                 calls = []
 
@@ -97,7 +100,30 @@ class DynamicSTReevaluationTest(unittest.TestCase):
                 self.assertEqual(result, cli.main([*args, "--stage", "report"]))
                 self.assertEqual(identify.call_args_list, [mock.call(endpoint, config["model"])] * 2)
 
+                # The strict rule keeps zero and positive predictions, but can drop
+                # multiple negative candidates from the same task.
+                negative = root / "negative"
+                negative_args = ["--source-dir", str(source), "--output-dir", str(negative),
+                                 "--deletion-rule", "negative_unlimited"]
+                predictions = iter([0., .5, -.5, -.2, -.1])
+                with mock.patch("causal_memory_control.interactive_progress.run_logged",
+                                side_effect=lambda command, *a, **kw: cli.batch_worker(Path(command[-1]))), \
+                        mock.patch("causal_memory_control.st_estimator.STUtilityEstimator.predict",
+                                   side_effect=lambda _: replace(zero, utility=next(predictions))):
+                    strict = cli.main(negative_args)
+                self.assertEqual(strict["policy"]["drop_condition"], "predicted_U < 0")
+                self.assertEqual(strict["policy"]["keep_condition"], "predicted_U >= 0")
+                self.assertEqual(strict["test_task_order"], config["split"]["test"])
+                self.assertEqual(strict["tasks_with_drop"], 2)
+                self.assertEqual(strict["max_drops_per_task"], 2)
+                self.assertEqual(strict["total_drops"], 3)
+                self.assertEqual(strict["metrics"], result["metrics"])
+                self.assertEqual(strict, cli.main([*negative_args, "--stage", "report"]))
+                with self.assertRaisesRegex(ValueError, "registered input/configuration changed"):
+                    cli.main([*args, "--deletion-rule", "negative_unlimited", "--stage", "report"])
+
             saved_manifest = stream.read(output / "manifest.json")
+            self.assertEqual(saved_manifest["runner_sha256"], cli.LEGACY_RUNNER_SHA256)
             self.assertEqual(stream.read(committed)["identity"], digest(saved_manifest))
             rows = stream.read(output / "evaluate/batch-000003/rows.json")
             self.assertEqual(rows[0]["memory_records_after"], 4)
