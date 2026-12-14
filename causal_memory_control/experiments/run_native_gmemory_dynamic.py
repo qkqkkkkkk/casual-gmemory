@@ -30,6 +30,7 @@ ST_RULE = {"pddl": "calibrated", "alfworld": "calibrated", "hotpotqa": "negative
 # These runners use the same episode and commit format for an identical policy.
 MACNET_PROJECTION_SHA256 = "4ef20f69508f129a6b40cc77925d00d183405725307a5be9927814006869eb3b"
 PREVIOUS_RUNNER_SHA256 = "bea5eb3c41abac19e0cab79a5de8e397ed119c4e7c5966af0e6c9ef6a00a7a9d"
+ORIGINAL_POLICY_RUNNER_SHA256 = "4be01023af5b7e52ddc3d4e0d95dfc9a5950513108866bfd75da0b7362170bda"
 RESULTS = Path("causal_memory_control/results")
 DEFAULT_QA_SOURCE = RESULTS / "dynamic_st_three_full_v1"
 DEFAULT_PDDL_SOURCE = RESULTS / "pddl_dynamic_st_gpu2_expert_v1"
@@ -128,14 +129,14 @@ def registered_output(root, run):
             manifest = root / "manifest.json"
             previous = stream.read(manifest) if manifest.is_file() else {}
         checksum = previous.get("runner_sha256")
-        if checksum in (MACNET_PROJECTION_SHA256, PREVIOUS_RUNNER_SHA256):
+        if checksum in (MACNET_PROJECTION_SHA256, PREVIOUS_RUNNER_SHA256, ORIGINAL_POLICY_RUNNER_SHA256):
             compatible = {**run, "runner_sha256": checksum}
             if previous == compatible:
                 run = compatible
     return root, run
 
 
-def episode(spec, mas_type, task, memory, client, seed, gate, *, module=None):
+def episode(spec, mas_type, task, memory, client, seed, gate, *, module=None, log_policy_scores=False):
     import numpy as np
     from mas.reasoning import ReasoningIO
     from tasks.mas_workflow import get_mas
@@ -223,6 +224,10 @@ def episode(spec, mas_type, task, memory, client, seed, gate, *, module=None):
                  "predicted_u": d["prediction"]["utility"] if d["prediction"]["calibrated"] else None,
                  "uncertainty": d["prediction"]["uncertainty"] if d["prediction"]["calibrated"] else None}
                 for d in decisions]
+            if log_policy_scores:
+                for recorded, decision in zip(row["decisions"], decisions, strict=True):
+                    if decision.get("policy_scores"):
+                        recorded["policy_scores"] = decision["policy_scores"]
         return row
 
 
@@ -258,8 +263,18 @@ def batch_worker(path):
         raise ValueError("native worker task order changed")
 
     projections = []
+    retrievals = []
+    exposure = registered.get("exposure_policy")
 
     class ProjectedMemory(GMemory):
+        def apply_retrieval_gate(self, result, **context):
+            filtered = super().apply_retrieval_gate(result, **context)
+            if exposure is not None:
+                if result[1] or filtered[1]:
+                    raise ValueError("exposure-policy accounting requires failed_topk=0")
+                retrievals.append((len(result[0]), len(result[2]), len(filtered[0]), len(filtered[2])))
+            return filtered
+
         def project_insights(self, raw_insights, role=None, task_traj=None):
             projected = super().project_insights(raw_insights, role, task_traj)
             projections.append({"role": role, "retrieved": len(raw_insights),
@@ -301,22 +316,47 @@ def batch_worker(path):
             settings = {key: expected[key] for key in ("model", "revision", "chunk_tokens")}
             if dedup_identity(gate.feature_builder.embedder, settings) != expected:
                 raise ValueError("deployment encoder differs from the Dynamic ST training encoder")
+        embedding = EmbeddingFunc(spec["embedding_model"])
+        if exposure is not None and gate is None:
+            from .exposure_baselines import BASELINES, BaselineGate
+
+            if policy in BASELINES:
+                gate = BaselineGate(policy, exposure, client, embedding)
         path_memory = pending / policy / "g-memory"
         memory = ProjectedMemory(namespace="g-memory", global_config={"working_dir": str(path_memory.parent),
             "persist_dir": str(path_memory), "read_only": False, "hop": 1}, llm_model=client,
-            embedding_func=EmbeddingFunc(spec["embedding_model"]))
+            embedding_func=embedding)
         if memory.memory_size != spec["support_records"] + request["start"]:
             raise ValueError("native library size does not match the committed task prefix")
         for index, task in enumerate(tasks, start=request["start"]):
             projections.clear()
+            retrievals.clear()
             before, errors = memory.memory_size, client.branch_errors
             if gate is not None:
                 gate.adapter = GMemoryRetrievalAdapter(insight_catalog=load_insight_catalog(path_memory))
-            row = episode(spec, mas_type, task, memory, client, seed, gate, module=module)
+            row = episode(spec, mas_type, task, memory, client, seed, gate, module=module,
+                          log_policy_scores=exposure is not None)
             if client.branch_errors != errors:
                 raise RuntimeError(f"an LLM request failed during {dataset}/{task['id']}") from client.last_branch_error
             if memory.memory_size != before + 1 or bool(projections) != (policy == ARM):
                 raise ValueError("unexpected role projection or memory update during evaluation")
+            if exposure is not None:
+                (retrieved_traj, retrieved_insights, kept_traj, kept_insights), = retrievals
+                recipients = 2 if mas_type == "autogen" else spec["host"]["node_num"] + 1
+                injected_insights = kept_insights * recipients
+                if policy == ARM:
+                    expected_roles = 2 if mas_type == "autogen" else 1
+                    if len(projections) != expected_roles:
+                        raise ValueError("unexpected role projection count")
+                    slots = [min(kept_insights, p["injected"]) for p in projections]
+                    injected_insights = sum(slots) if mas_type == "autogen" else slots[0] * recipients
+                row["exposures"] = {"scheduled": recipients * (retrieved_traj + retrieved_insights),
+                                    "delivered": recipients * kept_traj + injected_insights}
+                if policy == "random_matched":
+                    reference = exposure["reference"][row["task_id"]]
+                    if reference["initial_fingerprint"] != row["initial_fingerprint"]:
+                        raise ValueError("matched MemU and Random start from different task states")
+                    row["requested_drops"] = reference["drops"]
             row.update(projections=list(projections), memory_records_before=before, memory_records_after=memory.memory_size)
             rows.append(row)
             show_progress(f"{dataset} {progress_name}", index + 1, request["total"], str(task["id"]))

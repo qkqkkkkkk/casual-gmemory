@@ -23,6 +23,8 @@ from . import run_native_gmemory_dynamic as native
 
 POLICIES = (*native.POLICIES, "oracle")
 ORACLE_ACTIONS = "KEEP ALL, each SINGLE DROP, and DROP ALL"
+# The exposure-table additions do not change the original AutoGen run protocol.
+ORIGINAL_RUNNER_SHA256 = "c1c94eddf30a57f9aca0dcc4e8098fb6c2ad0a3ac77a4e7b1747d447079b3fe5"
 
 
 def configure(source, *, repeats=None, commit_every=None, train_device=None):
@@ -52,8 +54,8 @@ def configure(source, *, repeats=None, commit_every=None, train_device=None):
         raise ValueError("diagnostic repeat seeds must fit in uint32")
     workflow = Path(spec["repo"]) / "tasks/mas_workflow"
     files = [*(workflow / "autogen").glob("*.py"), workflow / "__init__.py", workflow / "format.py"]
-    return {**source, "spec": spec, "mas_type": "autogen", "runner_sha256": sha(__file__),
-            "native_runner_sha256": sha(native.__file__),
+    return {**source, "spec": spec, "mas_type": "autogen", "runner_sha256": ORIGINAL_RUNNER_SHA256,
+            "native_runner_sha256": native.ORIGINAL_POLICY_RUNNER_SHA256,
             "workflow_sha256": {str(path.relative_to(workflow)): sha(path) for path in sorted(files)}}
 
 

@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
+from causal_memory_control.experiments import run_exposure_policies as exposures
 from causal_memory_control.experiments import run_native_gmemory_dynamic as cli
 from causal_memory_control.estimator import PotentialOutcomeExample
 from causal_memory_control.interactive_data import digest, files_identity, save, sha
@@ -235,6 +236,25 @@ class NativeRoleProjectionTest(unittest.TestCase):
             self.assertEqual((calibrated["rule"], calibrated["kappa"], calibrated["max_drops"]), ("calibrated", .5, 1))
             self.assertEqual(cli.main([*args, "--stage", "report"]), result)
             self.assertEqual({source: files_identity(source) for source in original}, original_with_st)
+
+            table_args = ["--dynamic-source", str(qa_source), "--pddl-source", str(pddl_source),
+                          "--output-dir", str(output / "table"), "--datasets", "fever,pddl", "--endpoint", endpoint]
+            with mock.patch("causal_memory_control.semantic_features.SentenceTransformerEmbedder", return_value=encoder), \
+                    mock.patch.object(STUtilityEstimator, "predict", return_value=prediction), \
+                    mock.patch("causal_memory_control.interactive_progress.run_logged",
+                               side_effect=lambda command, *a, **kw: cli.batch_worker(Path(command[-1]))):
+                macnet = exposures.main([*table_args, "--mas-type", "macnet", "--policies",
+                    "random_matched,memu_in_host,always_use,always_drop,role_projection"])
+                transfer = exposures.main([*table_args, "--mas-type", "autogen", "--policies", "memu_transfer"])
+            for name in ("fever", "pddl"):
+                controls = macnet["datasets"][name]
+                self.assertEqual(controls["always_use"]["keep_pct"], 100.)
+                self.assertEqual(controls["always_drop"]["keep_pct"], 0.)
+                self.assertEqual(controls["role_projection"]["keep_pct"], 100.)
+                self.assertEqual(controls["random_matched"]["requested_drops"], 2)
+                self.assertEqual(controls["random_matched"]["actual_drops"], 2)
+                self.assertEqual(transfer["datasets"][name]["memu_transfer"]["keep_pct"],
+                                 controls["memu_in_host"]["keep_pct"])
 
 
 if __name__ == "__main__":

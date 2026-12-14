@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from causal_memory_control.experiments import run_autogen_retrained_st as cli
+from causal_memory_control.experiments import run_exposure_policies as exposures
 from causal_memory_control.interactive_data import digest, files_identity, save, sha
 from causal_memory_control.interactive_envs import quiet_native_imports
 from causal_memory_control.run_pddl_dynamic_st import SCHEMA
@@ -32,6 +33,11 @@ class ScoredEpisode(FixtureEpisode):
 
 class ContextChat(FixtureChat):
     def __call__(self, messages, **kwargs):
+        if isinstance(messages[0], dict):
+            if "Assess the target memory" in messages[0]["content"]:
+                target = json.loads(messages[1]["content"])["target_memory"]["text"]
+                return "DROP" if "Misleading fixture insight" in target else "KEEP"
+            return "proposed fixture response"
         system, user = [message.content for message in messages[:2]]
         if "personalized insights tailored" in system:
             return "1. Use the task state carefully."
@@ -43,6 +49,10 @@ class ContextChat(FixtureChat):
                 return "Finish[Lyon]" if harmful else "Finish[Paris]"
             return "bad" if harmful else "good"
         return super().__call__(messages, **kwargs)
+
+    def binary_label_probabilities(self, messages, **kwargs):
+        context = json.loads(messages[1]["content"])["retrieved_memories"]
+        return {"supports_log_odds": -1. if any("Misleading fixture insight" in c["text"] for c in context) else 1.}
 
 
 class AutoGenRetrainingTest(unittest.TestCase):
@@ -144,3 +154,32 @@ class AutoGenRetrainingTest(unittest.TestCase):
             self.assertTrue(any(value < 0 for row in labels for value in row["team_utility"]))
             self.assertEqual(cli.main([*args, "--stage", "report"]), result)
             self.assertEqual({p: files_identity(p) for p in originals}, originals)
+
+            table_root = root / "table"
+            earlier_results = files_identity(output)
+            table_args = ["--mas-type", "autogen", "--dynamic-source", str(dynamic), "--pddl-source", str(pddl),
+                          "--output-dir", str(table_root), "--autogen-retrained-output", str(output),
+                          "--policies", "always_use,always_drop,random_matched,relevance_gate,llm_judge_gate,"
+                          "generator_influence_gate,role_projection,memu_in_host,oracle"]
+            with mock.patch("causal_memory_control.interactive_progress.run_logged", side_effect=worker):
+                self.assertEqual(exposures.main([*table_args, "--stage", "plan"])["datasets"]["pddl"]["tasks"], 3)
+                self.assertFalse(table_root.exists())
+                table = exposures.main(table_args)
+            self.assertEqual(table, exposures.main([*table_args, "--stage", "report"]))
+            self.assertEqual(files_identity(output), earlier_results)
+            self.assertEqual(table["oracle_skipped"], {})
+            for name, policies in table["datasets"].items():
+                self.assertEqual(policies["always_drop"]["keep_pct"], 0.)
+                self.assertEqual(policies["oracle"]["keep_pct"], 50.)
+                self.assertEqual(policies["role_projection"]["keep_pct"], 100.)
+                self.assertEqual(policies["random_matched"]["requested_drops"], policies["random_matched"]["actual_drops"])
+                primary = cli.native.METRICS[name][0]
+                self.assertEqual(policies["memu_in_host"]["metrics_pct"][primary],
+                                 100 * result[name]["policies"]["dynamic_st"]["metrics"][primary])
+                self.assertEqual(policies["generator_influence_gate"]["metrics_pct"][primary], 100.)
+                self.assertEqual(policies["llm_judge_gate"]["metrics_pct"][primary], 100.)
+            with mock.patch("causal_memory_control.interactive_progress.run_logged") as launch:
+                missing = exposures.main(["--mas-type", "macnet", "--datasets", "fever", "--policies", "oracle",
+                    "--output-dir", str(table_root), "--dynamic-source", str(dynamic), "--pddl-source", str(pddl)])
+                launch.assert_not_called()
+            self.assertIn("fever", missing["oracle_skipped"])
