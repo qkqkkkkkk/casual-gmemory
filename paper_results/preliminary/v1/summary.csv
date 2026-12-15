@@ -1,0 +1,13 @@
+source,split,tasks_with_candidates,affected,affected_ratio,candidates,positive,negative,zero
+fever,fit,4234,764,0.18044402456306094,25404,962,1041,23401
+fever,dev,1058,191,0.18052930056710775,6348,318,255,5775
+hotpotqa,dev,200,164,0.82,1200,294,293,613
+hotpotqa,fit,800,651,0.81375,4800,1203,1199,2398
+alfworld,dev,168,121,0.7202380952380952,1005,156,235,614
+alfworld,fit,677,459,0.6779911373707533,4044,619,762,2663
+pddl_fold_00,fit,32,3,0.09375,32,0,3,29
+pddl_fold_00,dev,8,0,0.0,8,0,0,8
+pddl_fold_01,fit,32,1,0.03125,32,1,0,31
+pddl_fold_01,dev,8,1,0.125,8,0,1,7
+pddl_fold_03,dev,8,0,0.0,8,0,0,8
+pddl_fold_03,fit,32,1,0.03125,32,0,1,31

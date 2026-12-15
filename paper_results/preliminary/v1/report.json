@@ -1,0 +1,90 @@
+{
+  "fever": {
+    "source": "causal_memory_control/results/local_global_team_u_dedup_v1/fever/team_u_labels.jsonl",
+    "declared": {
+      "fit": 4234,
+      "dev": 1058,
+      "test": 1324
+    },
+    "observed_tasks": 5292,
+    "candidates": 31752
+  },
+  "hotpotqa": {
+    "source": "causal_memory_control/results/local_global_team_u_dedup_v1/hotpotqa/team_u_labels.jsonl",
+    "declared": {
+      "fit": 800,
+      "dev": 200,
+      "test": 1471
+    },
+    "observed_tasks": 1000,
+    "candidates": 6000
+  },
+  "alfworld": {
+    "source": "causal_memory_control/results/alfworld_partial845_v1/alfworld/local_global_team_u/team_u_labels.jsonl",
+    "declared": {
+      "fit": 677,
+      "dev": 168,
+      "test": 634
+    },
+    "observed_tasks": 845,
+    "candidates": 5049
+  },
+  "pddl_fold_00": {
+    "source": "causal_memory_control/results/pddl_alfworld_gate_expanded_v10_formatwarn_no_ce/pddl_folds/fold_00/pddl/local_global_team_u/team_u_labels.jsonl",
+    "declared": {
+      "fit": 32,
+      "dev": 8,
+      "test": 12
+    },
+    "observed_tasks": 40,
+    "candidates": 40
+  },
+  "pddl_fold_01": {
+    "source": "causal_memory_control/results/pddl_alfworld_gate_expanded_v10_formatwarn_no_ce/pddl_folds/fold_01/pddl/local_global_team_u/team_u_labels.jsonl",
+    "declared": {
+      "fit": 32,
+      "dev": 8,
+      "test": 12
+    },
+    "observed_tasks": 40,
+    "candidates": 40
+  },
+  "pddl_fold_02": {
+    "source": "causal_memory_control/results/pddl_alfworld_gate_expanded_v10_formatwarn_no_ce/pddl_folds/fold_02/pddl/local_global_team_u/team_u_labels.jsonl",
+    "declared": {
+      "fit": 32,
+      "dev": 8,
+      "test": 12
+    },
+    "observed_tasks": 40,
+    "candidates": 0
+  },
+  "pddl_fold_03": {
+    "source": "causal_memory_control/results/pddl_alfworld_gate_expanded_v10_formatwarn_no_ce/pddl_folds/fold_03/pddl/local_global_team_u/team_u_labels.jsonl",
+    "declared": {
+      "fit": 32,
+      "dev": 8,
+      "test": 12
+    },
+    "observed_tasks": 40,
+    "candidates": 40
+  },
+  "pddl_fold_04": {
+    "source": "causal_memory_control/results/pddl_alfworld_gate_expanded_v10_formatwarn_no_ce/pddl_folds/fold_04/pddl/local_global_team_u/team_u_labels.jsonl",
+    "declared": {
+      "fit": 32,
+      "dev": 8,
+      "test": 12
+    },
+    "observed_tasks": 40,
+    "candidates": 0
+  },
+  "autogen_fever": {
+    "source": "causal_memory_control/results/paper_utility_gpu3_ctx32k_v1/fever/autogen_test/labels.json",
+    "status": "numeric export only, verify schema"
+  },
+  "autogen_hotpotqa": {
+    "source": "causal_memory_control/results/paper_utility_gpu3_ctx32k_v1/hotpotqa/autogen_test/labels.json",
+    "status": "numeric export only, verify schema"
+  }
+}
