@@ -421,7 +421,7 @@ def main(argv=None):
         offline_models()
         return batch_worker(Path(argv[1]))
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--datasets", default=",".join(native.METRICS))
+    parser.add_argument("--datasets", default=native.DEFAULT_DATASETS)
     parser.add_argument("--dynamic-source", type=Path, default=native.DEFAULT_QA_SOURCE)
     parser.add_argument("--pddl-source", type=Path, default=native.DEFAULT_PDDL_SOURCE)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -433,7 +433,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     datasets = tuple(dict.fromkeys(args.datasets.split(",")))
     if set(datasets) - native.METRICS.keys():
-        parser.error("--datasets accepts pddl,alfworld,hotpotqa,fever")
+        parser.error("--datasets accepts pddl,alfworld,hotpotqa,fever,2wiki")
     if any(value is not None and value < 1 for value in (args.repeats, args.commit_every)):
         parser.error("repeats and commit-every must be positive")
     output, dynamic_source, pddl_source = (path.resolve() for path in (args.output_dir, args.dynamic_source, args.pddl_source))

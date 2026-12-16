@@ -178,6 +178,13 @@ def select_tasks(pool, name, args):
 
 
 def implementation_identity(name):
+    if name == "2wiki":
+        entries = implementation_identity("hotpotqa")
+        for file in ("run_2wiki", "twowiki_experiment", "experiments/run_exposure_policies", "experiments/run_native_gmemory_dynamic",
+                     "experiments/run_autogen_retrained_st", "experiments/exposure_baselines"):
+            key = f"causal_memory_control/{file}.py"
+            entries[key] = sha(ROOT / key)
+        return entries
     directories = ("tasks/mas_workflow/macnet", "mas", "tasks/prompts", "causal_diagnostic/oracle_recipient")
     files = {p for directory in directories for p in (ROOT / directory).rglob("*.py")}
     if name != "alfworld":

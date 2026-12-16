@@ -20,6 +20,7 @@ from .types import ExposureAction
 
 ARMS = ("always_use", "dynamic_st")
 METRICS = {"alfworld": ("Success",), "hotpotqa": ("Answer F1", "Answer EM"), "fever": ("Accuracy",)}
+METRICS["2wiki"] = METRICS["hotpotqa"]
 MIN_FIT = 8
 
 
@@ -198,7 +199,8 @@ def batch_tasks(spec, ids):
     name = spec["dataset"]
     if name == "alfworld":
         return None, [spec["tasks"][key] for key in ids]
-    module = importlib.import_module(f"causal_memory_control.{name}_experiment")
+    adapter = "twowiki" if name == "2wiki" else name
+    module = importlib.import_module(f"causal_memory_control.{adapter}_experiment")
     loader = module.load_binary_fever if name == "fever" else module.load_hotpotqa
     records = module.resolve_registered_examples(loader(Path(spec["data"])), list(map(int, ids)))
     return module, [module.prepare_example(task) for task in records]

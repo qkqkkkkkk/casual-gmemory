@@ -244,6 +244,92 @@ def extract(archive: Path, output: Path, splits: list[str]) -> None:
             temporary.replace(target)  # ZipExtFile checks CRC before publication.
 
 
+MIRROR = "https://hf-mirror.com/datasets/xanhho/2WikiMultihopQA/resolve/main"
+# Published Git LFS SHA-256 digests, checked independently of the download.
+PARQUET = {
+    "dev": (30056098, "c0d8b60b9026b728fb07ad74c5252a0f188f6942e8ba5c02df4dfa369502ea8d"),
+    "train": (343395646, "a0f464f1604edf40ad990b605c61c03d56911c106d09ad32becf6afcf3201d52"),
+}
+
+
+def fetch_parquet(directory, split, retries, timeout):
+    import subprocess
+
+    size, expected = PARQUET[split]
+    path = directory / f"{split}.parquet"
+    url = f"{MIRROR}/{path.name}"
+    directory.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        if sha256(path) != expected:
+            raise ValueError(f"unexpected cached file: {path}")
+        return path
+    partial = path.with_suffix(".parquet.part")
+    for attempt in range(retries):
+        offset = partial.stat().st_size if partial.exists() else 0
+        print(f"{split}: {offset}/{size} bytes, attempt {attempt+1}/{retries}", flush=True)
+        if offset < size:
+            cmd = ["curl", "--fail", "--location", "--show-error", "--progress-bar",
+                   "--connect-timeout", str(timeout), "--speed-limit", "1024",
+                   "--speed-time", str(timeout), "--output", str(partial)]
+            if offset:
+                cmd.extend(["--continue-at", "-"])
+            result = subprocess.run([*cmd, url])
+            if result.returncode == 33 and offset:
+                # Servers that ignore Range require a fresh request.
+                result = subprocess.run([*cmd[:-2], url])
+            if result.returncode:
+                continue
+        if partial.stat().st_size == size and sha256(partial) == expected:
+            partial.replace(path)
+            return path
+        partial.unlink()
+        print("Mirror file failed size/SHA-256 verification", file=sys.stderr)
+    raise RuntimeError(f"could not download verified {url}")
+
+
+def convert_parquet(path, target):
+    import pyarrow.parquet as pq
+
+    pending = target.with_suffix(".json.part")
+    with pending.open("w", encoding="utf-8") as out:
+        out.write("[")
+        prefix = ""
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=512):
+            for row in batch.to_pylist():
+                for key in ("context", "supporting_facts", "evidences"):
+                    if isinstance(row.get(key), str):
+                        row[key] = json.loads(row[key])
+                out.write(prefix + json.dumps(row, ensure_ascii=False, allow_nan=False))
+                prefix = ",\n"
+        out.write("]\n")
+    if target.exists() and sha256(target) != sha256(pending):
+        raise ValueError(f"existing data differs from mirror: {target}. Use a separate output directory")
+    pending.replace(target)
+
+
+def mirror_data(output, retries, timeout):
+    try:
+        import pyarrow.parquet
+    except ImportError as exc:
+        raise RuntimeError("Mirror mode requires python -m pip install pyarrow") from exc
+    if not shutil.which("curl"):
+        raise RuntimeError("Mirror mode requires curl")
+    seen, summary = {}, {}
+    for split in PARQUET:
+        source = fetch_parquet(output / "downloads", split, retries, timeout)
+        target = output / "raw" / f"{split}.json"
+        convert_parquet(source, target)
+        summary[split] = validate_split(target, split, seen)
+        summary[split].update(parquet_sha256=PARQUET[split][1], url=f"{MIRROR}/{source.name}")
+        print(f"{split}: {summary[split]}", flush=True)
+    manifest = {"dataset": "2WikiMultiHopQA", "release": "xanhho/2WikiMultihopQA (Parquet)",
+                "created_at_utc": datetime.now(timezone.utc).isoformat(),
+                "selected_split_ids_disjoint": True, "splits": summary}
+    tmp = output / "download_manifest.json.part"
+    tmp.write_text(json.dumps(manifest, indent=2) + "\n")
+    tmp.replace(output / "download_manifest.json")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=Path("data/2wiki"))
@@ -251,6 +337,7 @@ def main(argv: list[str] | None = None) -> int:
                         default=["train", "dev"], help="default: train dev; test is unlabeled")
     origin = parser.add_mutually_exclusive_group()
     origin.add_argument("--archive", type=Path, help="use an existing ZIP without network access")
+    origin.add_argument("--mirror", action="store_true", help="Use verified xanhho train/dev via hf-mirror.com")
     origin.add_argument("--url", help="download an identical copy from a custom HTTP(S) URL")
     parser.add_argument("--sha256", help="optional expected SHA-256 of the ZIP")
     parser.add_argument("--retries", type=int, default=3, help="attempts per URL (default: 3)")
@@ -265,6 +352,11 @@ def main(argv: list[str] | None = None) -> int:
     output = args.output_dir.expanduser().resolve()
     raw = output / "raw"
     raw.mkdir(parents=True, exist_ok=True)
+    if args.mirror:
+        if args.sha256 or set(args.splits) != {"train", "dev"}:
+            parser.error("--mirror uses built-in hashes and train/dev only")
+        mirror_data(output, args.retries, args.timeout)
+        return 0
     archive = args.archive.expanduser().resolve() if args.archive else (
         output / "downloads" / "data_ids_april7.zip")
     used_url = None

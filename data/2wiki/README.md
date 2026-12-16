@@ -84,15 +84,50 @@ data/2wiki/
 正式实验需显式处理并记录排除规则。其他结构错误导致非零退出。
 已有 JSON 与 ZIP 不一致时脚本停止，避免覆盖；移走旧文件或使用新的输出目录。
 
-## 与现有实验代码的边界
+## 2Wiki 动态主实验
 
-此脚本完成数据准备，不增加完整的 2Wiki 实验入口。
-当前 `causal_memory_control.run_gate_matrix` 仅内置 FEVER/HotpotQA。
-2Wiki 与 HotpotQA 的核心字段兼容，但正式比较仍需独立的 dataset adapter、
-benchmark 身份、划分/记忆 manifest、checkpoint 校验及评分约定。
-不能直接用 `--dataset hotpotqa --data .../2wiki/raw/dev.json` 把结果标成 2Wiki。
+在服务器原实验仓库根目录激活已有 gmemory 环境。需要 Python 3.10+、原有模型缓存和 Ollama 服务。
+使用当前分支代码时直接执行 `bash scripts/run_2wiki.sh`。若使用独立压缩包，在原仓库根目录解压后执行以下命令。
 
-Team-U 主结果可以继续使用与现有实验一致的规范化答案 F1/EM，并明确这是项目的评分约定。
-若要与 2Wiki 官方成绩比较，应接入官方 v1.1 评分器及 `id_aliases.json` 的别名处理；
-支持事实、推理三元组和联合指标也应按各自定义实现，不能将 HotpotQA 分数当作完整官方 2Wiki 指标。
-扩展接口见 [DATASET_GATE_MATRIX.md](../../causal_memory_control/DATASET_GATE_MATRIX.md)。
+```bash
+conda activate gmemory
+tar -xzf 2wiki_dynamic_v1.tar.gz
+bash 2wiki_dynamic_v1/scripts/run_2wiki.sh
+```
+
+压缩包使用独立源码，链接原仓库的 configs 目录。启动后不要切换启动目录版本或移动运行文件。
+默认读取原仓库的 `causal_memory_control/results/dynamic_st_three_full_v1/hotpotqa/manifest.json`。
+只复用模型和宿主设置，重新建库和训练。服务地址或清单路径变化时在首次启动追加
+`--endpoint http://127.0.0.1:11434/v1 --template /absolute/path/to/hotpotqa/manifest.json`。
+若清单旁有 model_identity.json，Ollama 模型摘要和模板必须一致。
+如服务器不能联网，使用 `--archive /absolute/path/to/data_ids_april7.zip`。
+可通过 CUDA_VISIBLE_DEVICES 选择 Python 进程的 GPU，Ollama 独立配置。
+
+默认先下载并核验数据，再以种子 71 按题型比例分层。排除无效支持事实和归一化重复问题，
+去重保留 dev 优先。从 train 取 500 题建库、500 题拟合、100 题校准，从 dev 取 300 题评测。
+MacNet 构建初始库。两套宿主按 MacNet、AutoGen 顺序独立采集反事实标签（K=2）并拟合。
+部署统一在预测效用严格小于零时丢弃，无数量上限。训练保存校准结果，部署采用固定规则。
+六个策略为 Always Use、MemU In-host、Always Drop、Relevance Gate、Role Projection 和 Random Matched。
+各自复制同一初始库并按相同顺序每题追加一条实际轨迹。主指标为项目规范化答案 F1，另报 EM，
+不使用官方别名扩展。没有迁移、Oracle 或额外 LLM 评判。
+
+可选 `--stage sample` 只生成划分，`--stage prepare` 建好初始库后停止，`--stage macnet` 或
+`--stage autogen` 只运行指定宿主。使用同一命令续跑，完整批次会复用。不能向同一输出目录并发写入。
+输出根目录默认是原仓库的 `causal_memory_control/results/twowiki_dynamic_v1`，
+其中 split.json 记录原始 ID 和分布，table/{macnet,autogen}/exposure_results.csv 为主表结果，
+另有 JSON 与 Markdown。用 `--output /absolute/new/path` 隔离不同实验。
+
+## Dropbox 超时时使用作者的 Parquet 镜像
+
+在仓库根目录运行下列命令，沿用服务器的 gmemory 环境。
+
+```bash
+python -m pip install pyarrow -i https://pypi.tuna.tsinghua.edu.cn/simple
+bash scripts/run_2wiki.sh --mirror --stage sample
+bash scripts/run_2wiki.sh --mirror
+```
+
+从 hf-mirror.com 下载 [xanhho/2WikiMultihopQA](https://huggingface.co/datasets/xanhho/2WikiMultihopQA)
+的 train 和 dev，使用 curl 和内置 SHA-256 校验。数据缓存在 data/2wiki/xanhho 中，和 Dropbox 缓存隔离。
+该镜像提供答案和支持事实，未核实与 Dropbox 4 月 7 日版逐条一致，不能混用两者的结果目录。
+若另一个版本已经生成划分，使用 --output 指向新目录。旧压缩包没有 --mirror 功能，请用 Git 更新后的入口。

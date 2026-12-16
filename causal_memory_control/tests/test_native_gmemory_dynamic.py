@@ -129,7 +129,7 @@ class NativeRoleProjectionTest(unittest.TestCase):
             args = ["--dynamic-source", str(qa_source), "--pddl-source", str(pddl_source),
                     "--output-dir", str(output), "--endpoint", endpoint]
             self.assertEqual(cli.main([*args, "--stage", "plan"]),
-                {name: {"test_tasks": 2, "endpoints": [endpoint]} for name in cli.METRICS})
+                {name: {"test_tasks": 2, "endpoints": [endpoint]} for name in cli.DEFAULT_DATASETS.split(",")})
             self.assertFalse(output.exists())
             identify.assert_not_called()
             old = next(cli.pddl_streams(pddl_source))
@@ -174,7 +174,7 @@ class NativeRoleProjectionTest(unittest.TestCase):
             estimator = STUtilityEstimator(ensemble_size=2, hidden_sizes=(4,), min_samples=2, epochs=1)
             self.assertTrue(estimator.fit([PotentialOutcomeExample({"feature": float(i)}, .25, .75, str(i), str(i))
                                            for i in range(4)]))
-            for dataset in cli.METRICS:
+            for dataset in cli.DEFAULT_DATASETS.split(","):
                 source = fold if dataset == "pddl" else qa_source / dataset
                 config = cli.stream.read(source / "manifest.json")
                 digest_key = "config_digest" if dataset == "pddl" else "spec_digest"

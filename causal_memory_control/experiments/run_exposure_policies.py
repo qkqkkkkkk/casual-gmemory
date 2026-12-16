@@ -276,7 +276,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--mas-type", required=True, choices=("macnet", "autogen"))
     parser.add_argument("--policies", required=True, help=", ".join(POLICIES))
-    parser.add_argument("--datasets", default=",".join(native.METRICS))
+    parser.add_argument("--datasets", default=native.DEFAULT_DATASETS)
     parser.add_argument("--dynamic-source", type=Path, default=native.DEFAULT_QA_SOURCE)
     parser.add_argument("--pddl-source", type=Path, default=native.DEFAULT_PDDL_SOURCE)
     parser.add_argument("--output-dir", type=Path, required=True)

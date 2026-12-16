@@ -24,9 +24,10 @@ from ..run_pddl_dynamic_st import offline_models, output_lock
 
 ARM = "native_gmemory"
 POLICIES = ("always_use", ARM, "dynamic_st")
+DEFAULT_DATASETS = "pddl,alfworld,hotpotqa,fever"
 METRICS = {"pddl": ("Progress", "Success"), **stream.METRICS}
 ST_RULE = {"pddl": "calibrated", "alfworld": "calibrated", "hotpotqa": "negative_unlimited",
-           "fever": "calibrated"}
+           "fever": "calibrated", "2wiki": "negative_unlimited"}
 # These runners use the same episode and commit format for an identical policy.
 MACNET_PROJECTION_SHA256 = "4ef20f69508f129a6b40cc77925d00d183405725307a5be9927814006869eb3b"
 PREVIOUS_RUNNER_SHA256 = "bea5eb3c41abac19e0cab79a5de8e397ed119c4e7c5966af0e6c9ef6a00a7a9d"
@@ -474,7 +475,7 @@ def main(argv=None):
         offline_models()
         return batch_worker(Path(argv[1]))
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--datasets", default=",".join(METRICS))
+    parser.add_argument("--datasets", default=DEFAULT_DATASETS)
     parser.add_argument("--dynamic-source", type=Path, default=DEFAULT_QA_SOURCE)
     parser.add_argument("--pddl-source", type=Path, default=DEFAULT_PDDL_SOURCE)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -487,7 +488,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     datasets = tuple(dict.fromkeys(args.datasets.split(",")))
     if set(datasets) - METRICS.keys():
-        parser.error("--datasets accepts pddl,alfworld,hotpotqa,fever")
+        parser.error("--datasets accepts pddl,alfworld,hotpotqa,fever,2wiki")
     if args.st_rule and args.mas_type is None:
         parser.error("--st-rule requires --mas-type")
     legacy = args.mas_type is None

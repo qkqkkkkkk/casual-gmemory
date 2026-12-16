@@ -78,8 +78,8 @@ class AutoGenRetrainingTest(unittest.TestCase):
             split = {"support": ["0"], "fit": list(map(str, range(1, 9))), "dev": ["9"], "test": ["10", "11", "12"]}
             for name in cli.native.METRICS:
                 data = None
-                if name == "hotpotqa":
-                    data = root / "hotpotqa.json"
+                if name in ("hotpotqa","2wiki"):
+                    data = root / f"{name}.json"
                     save(data, [{"_id": str(i), "question": f"Which city {i}?", "answer": "Paris",
                                  "context": [["Page", ["Paris is a city."]]], "supporting_facts": [["Page", 0]]}
                                 for i in range(13)])
@@ -112,7 +112,7 @@ class AutoGenRetrainingTest(unittest.TestCase):
                     cli.native.benchmark.initial_memory(source, config, create=True)
 
             originals = {p: files_identity(p) for p in (dynamic, pddl, support)}
-            args = ["--dynamic-source", str(dynamic), "--pddl-source", str(pddl), "--output-dir", str(output),
+            args = ["--datasets", ",".join(cli.native.METRICS), "--dynamic-source", str(dynamic), "--pddl-source", str(pddl), "--output-dir", str(output),
                     "--repeats", "1", "--commit-every", "2"]
             planned = cli.main([*args, "--stage", "plan"])
             self.assertEqual(planned["pddl"]["tasks"], {"fit": 8, "dev": 1, "test": 3})
@@ -157,7 +157,7 @@ class AutoGenRetrainingTest(unittest.TestCase):
 
             table_root = root / "table"
             earlier_results = files_identity(output)
-            table_args = ["--mas-type", "autogen", "--dynamic-source", str(dynamic), "--pddl-source", str(pddl),
+            table_args = ["--datasets", ",".join(cli.native.METRICS), "--mas-type", "autogen", "--dynamic-source", str(dynamic), "--pddl-source", str(pddl),
                           "--output-dir", str(table_root), "--autogen-retrained-output", str(output),
                           "--policies", "always_use,always_drop,random_matched,relevance_gate,llm_judge_gate,"
                           "generator_influence_gate,role_projection,memu_in_host,oracle"]

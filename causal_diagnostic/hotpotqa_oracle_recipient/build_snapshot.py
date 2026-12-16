@@ -81,6 +81,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--cache", type=Path, default=None)
     parser.add_argument("--output-memory-dir", type=Path, required=True)
+    parser.add_argument("--ordered-2wiki", action="store_true")
     parser.add_argument("--resume", action="store_true")
     return parser.parse_args(argv)
 
@@ -128,7 +129,7 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
 def _design(args: argparse.Namespace, source_md5: str, support: list[dict[str, Any]], evaluation: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "snapshot_schema": SNAPSHOT_SCHEMA,
-        "benchmark": "HotpotQA_distractor_offline",
+        "benchmark": "2WikiMultiHopQA" if getattr(args, "ordered_2wiki", False) else "HotpotQA_distractor_offline",
         "source_md5": source_md5,
         "split_seed": args.split_seed,
         "support_count": args.support_count,
@@ -152,14 +153,22 @@ def _design(args: argparse.Namespace, source_md5: str, support: list[dict[str, A
 def main(argv: Sequence[str] | None = None) -> Path:
     args = parse_args(argv)
     _validate_args(args)
+    if args.ordered_2wiki:
+        from causal_memory_control import twowiki_experiment as adapter
+        prompt, prepare, environment = adapter.HOTPOTQA_SYSTEM_PROMPT, adapter.prepare_example, adapter.OfflineHotpotQAEnv
+    else:
+        prompt, prepare, environment = HOTPOTQA_SYSTEM_PROMPT, prepare_example, OfflineHotpotQAEnv
     source = args.data.resolve()
     examples = load_hotpotqa(source)
-    support, evaluation = deterministic_split(
-        examples,
-        support_count=args.support_count,
-        evaluation_count=args.evaluation_count,
-        seed=args.split_seed,
-    )
+    if args.ordered_2wiki:
+        if len(examples) != args.support_count + args.evaluation_count:
+            raise ValueError("2Wiki registered row count changed")
+        support, evaluation = examples[:args.support_count], examples[args.support_count:]
+    else:
+        support, evaluation = deterministic_split(
+            examples, support_count=args.support_count,
+            evaluation_count=args.evaluation_count, seed=args.split_seed,
+        )
     design = _design(args, file_md5(source), support, evaluation)
     design_hash = _stable_hash(design)
     output = args.output_memory_dir.resolve()
@@ -233,7 +242,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
             "use a fresh output directory"
         )
 
-    env = OfflineHotpotQAEnv(max_trials=1)
+    env = environment(max_trials=1)
     mas = MacNet()
     mas.build_system(
         ReasoningIO(llm_model=client),
@@ -252,8 +261,8 @@ def main(argv: Sequence[str] | None = None) -> Path:
     )
     configure_hotpotqa_sampling(mas, args.temperature)
     for agent in mas.agents_team.values():
-        agent.add_task_instruction(HOTPOTQA_SYSTEM_PROMPT)
-    mas._decision_node._agent.add_task_instruction(HOTPOTQA_SYSTEM_PROMPT)
+        agent.add_task_instruction(prompt)
+    mas._decision_node._agent.add_task_instruction(prompt)
 
     progress_bar = tqdm(
         range(len(records), len(support)),
@@ -266,7 +275,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
     try:
         for index in progress_bar:
             example = support[index]
-            task = prepare_example(example)
+            task = prepare(example)
             current_claim_id = int(task["id"])
             _write_progress(
                 progress_path,
@@ -278,7 +287,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
                 current_claim_id=current_claim_id,
                 error=None,
             )
-            env = OfflineHotpotQAEnv(max_trials=1)
+            env = environment(max_trials=1)
             env.set_env(task)
             mas.set_env(env)
             before = memory.memory_size

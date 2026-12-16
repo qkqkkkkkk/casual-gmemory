@@ -5,4 +5,10 @@ gmemory_env/
 __pycache__/
 *.py[cod]
 data/alfworld/json_2.1.1/
+data/2wiki/downloads/
+data/2wiki/raw/
+data/2wiki/download_manifest.json*
 causal_diagnostic/results/
+/data/2wiki/xanhho/
+/2wiki_dynamic*.tar.gz
+/causal_memory_control/results/twowiki_dynamic_v1/
