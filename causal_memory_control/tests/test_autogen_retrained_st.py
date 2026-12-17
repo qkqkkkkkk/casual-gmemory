@@ -12,6 +12,7 @@ from unittest import mock
 
 from causal_memory_control.experiments import run_autogen_retrained_st as cli
 from causal_memory_control.experiments import run_exposure_policies as exposures
+from causal_memory_control.experiments import gate_scoring
 from causal_memory_control.interactive_data import digest, files_identity, save, sha
 from causal_memory_control.interactive_envs import quiet_native_imports
 from causal_memory_control.run_pddl_dynamic_st import SCHEMA
@@ -50,9 +51,10 @@ class ContextChat(FixtureChat):
             return "bad" if harmful else "good"
         return super().__call__(messages, **kwargs)
 
-    def binary_label_probabilities(self, messages, **kwargs):
-        context = json.loads(messages[1]["content"])["retrieved_memories"]
-        return {"supports_log_odds": -1. if any("Misleading fixture insight" in c["text"] for c in context) else 1.}
+
+def fixture_ab(messages):
+    context = json.loads(messages[1]["content"])["retrieved_memories"]
+    return -1. if any("Misleading fixture insight" in c["text"] for c in context) else 1.
 
 
 class AutoGenRetrainingTest(unittest.TestCase):
@@ -64,6 +66,9 @@ class AutoGenRetrainingTest(unittest.TestCase):
                 mock.patch("mas.memory.mas_memory.GMemory.logging.FileHandler", side_effect=lambda *a, **kw: logging.NullHandler()), \
                 mock.patch("causal_memory_control.interactive_envs.Episode", ScoredEpisode), \
                 mock.patch("causal_diagnostic.oracle_recipient.seeded_client.SeededCachedChat", ContextChat), \
+                mock.patch.object(gate_scoring, "judge", side_effect=lambda client, prompt: client(prompt)), \
+                mock.patch.object(gate_scoring, "resolve_model", return_value={"sha256": "fixture"}), \
+                mock.patch.object(gate_scoring, "ABScorer", return_value=fixture_ab), \
                 mock.patch("mas.utils.EmbeddingFunc", FixedEmbedding), \
                 mock.patch("causal_memory_control.semantic_features.SentenceTransformerEmbedder", side_effect=lambda *a, **kw: TinyEncoder()), \
                 mock.patch.object(cli, "model_identity", return_value=model) as identify, \
@@ -164,6 +169,12 @@ class AutoGenRetrainingTest(unittest.TestCase):
             with mock.patch("causal_memory_control.interactive_progress.run_logged", side_effect=worker):
                 self.assertEqual(exposures.main([*table_args, "--stage", "plan"])["datasets"]["pddl"]["tasks"], 3)
                 self.assertFalse(table_root.exists())
+                checks = exposures.main([*table_args, "--stage", "smoke", "--datasets", "fever,hotpotqa",
+                                         "--policies", "llm_judge_gate,generator_influence_gate"])
+                self.assertEqual(len(checks), 4)
+                self.assertTrue(all(check["task"] == split["test"][0] for check in checks))
+                self.assertFalse((table_root / "autogen/exposure_results.json").exists())
+                self.assertFalse((table_root / "autogen/fever").exists())
                 table = exposures.main(table_args)
             self.assertEqual(table, exposures.main([*table_args, "--stage", "report"]))
             self.assertEqual(files_identity(output), earlier_results)

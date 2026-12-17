@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 from pathlib import Path
 import statistics
 
@@ -15,6 +16,7 @@ from ..run_pddl_dynamic_st import offline_models, output_lock
 from . import run_autogen_retrained_st as auto
 from . import run_native_gmemory_dynamic as native
 from .exposure_baselines import BASELINES
+from .gate_scoring import GATES, gate_settings, verify_protocol
 
 
 stream = native.stream
@@ -56,6 +58,8 @@ def collected_rows(root, run, args, policy):
         return None
     recorded = stream.read(manifest)
     check_stream(recorded, run, args.mas_type)
+    if policy in GATES:
+        verify_protocol(recorded.get("exposure_policy", {}), policy)
     method = METHOD.get(policy, policy)
     if recorded["method"] != method or recorded["spec"]["host"].get("use_projector", False) != (method == native.ARM):
         raise ValueError(f"wrong exposure policy in {manifest}")
@@ -163,6 +167,9 @@ def new_configuration(run, args, output, policy):
     in_host_autogen = policy == "memu_in_host" and args.mas_type == "autogen"
     config = native.configure_policy(run, args.mas_type, "always_use" if in_host_autogen else method, None)
     settings = {"policy": policy, "implementation_sha256": sha(Path(__file__).with_name("exposure_baselines.py"))}
+    if policy in GATES:
+        settings.update(gate_settings(policy, run["model_identity"], args.ollama_models,
+                                      args.ab_context, args.ab_gpu_layers))
     if in_host_autogen:
         if args.autogen_retrained_output is None:
             raise ValueError("memu_in_host on AutoGen needs --autogen-retrained-output with the trained checkpoint")
@@ -272,6 +279,35 @@ def write_report(root, report):
     print(text, flush=True)
 
 
+def smoke(args, output, prepared, policies):
+    """Run the first real task per stream using isolated snapshots and no table report."""
+    offline_models()
+    root = output / "smoke"
+    checks = []
+    with output_lock(root):
+        for runs in prepared.values():
+            for run in runs:
+                for policy in policies:
+                    config = new_configuration(run, args, output, policy)
+                    spec = config["spec"]
+                    first = spec["split"]["test"][:1]
+                    config["spec"] = {**spec, "split": {**spec["split"], "test": first}}
+                    config["smoke"] = True
+                    dest = fold_dir(root, run) / policy
+                    locked(dest / "manifest.json", config)
+                    row, = native.evaluate(dest, config, args.endpoint or spec["endpoint"], execute=True)
+                    actions = row["decisions"]
+                    if not actions or any(d["action"] not in {"KEEP", "DROP"} for d in actions):
+                        raise ValueError(f"no valid gate decisions for {dest}")
+                    check = {"dataset": spec["dataset"], "policy": policy, "task": row["task_id"],
+                             "decisions": [d["action"] for d in actions]}
+                    if policy == "generator_influence_gate":
+                        check["influence"] = [d["policy_scores"]["score"] for d in actions]
+                    print(json.dumps(check, allow_nan=False), flush=True)
+                    checks.append(check)
+    return checks
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--mas-type", required=True, choices=("macnet", "autogen"))
@@ -286,12 +322,21 @@ def main(argv=None):
     parser.add_argument("--endpoint", help="Rollout endpoint serving the registered Ollama model")
     parser.add_argument("--relevance-threshold", type=float, default=.30)
     parser.add_argument("--random-seed", type=int, default=71)
-    parser.add_argument("--stage", choices=("plan", "evaluate", "report"), default="evaluate")
+    parser.add_argument("--ollama-models", type=Path,
+                        default=Path(os.getenv("OLLAMA_MODELS") or Path.home() / ".ollama/models"),
+                        help="Ollama model store for exact A/B scoring of Qwen2.5 7B")
+    parser.add_argument("--ab-context", type=int, default=32768, help="Full-logit scorer context length")
+    parser.add_argument("--ab-gpu-layers", type=int, default=0, help="llama.cpp layers on GPU (-1 for all)")
+    parser.add_argument("--stage", choices=("plan", "smoke", "evaluate", "report"), default="evaluate")
     args = parser.parse_args(argv)
     policies = tuple(dict.fromkeys(part.strip() for part in args.policies.split(",")))
     args.datasets = tuple(dict.fromkeys(part.strip() for part in args.datasets.split(",")))
     if set(policies) - set(POLICIES) or set(args.datasets) - native.METRICS.keys():
         parser.error("unknown policy or dataset; see --help")
+    if not 1 <= args.ab_context <= 32768 or args.ab_gpu_layers < -1:
+        parser.error("use an A/B context of 1 to 32768 tokens and >= -1 GPU layers")
+    if args.stage == "smoke" and not set(policies) <= GATES.keys():
+        parser.error("smoke is only available for llm_judge_gate and generator_influence_gate")
     if not -1 <= args.relevance_threshold <= 1:
         parser.error("--relevance-threshold must be in [-1, 1]")
     if args.mas_type == "macnet" and ("memu_transfer" in policies or args.autogen_retrained_output):
@@ -314,6 +359,8 @@ def main(argv=None):
         print(json.dumps(plan, indent=2), flush=True)
         return plan
 
+    if args.stage == "smoke":
+        return smoke(args, output, prepared, policies)
     if args.stage == "evaluate":
         offline_models()
     report = {"mas_type": args.mas_type, "datasets": {}, "oracle_skipped": {}}

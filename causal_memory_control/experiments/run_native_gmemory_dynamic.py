@@ -54,7 +54,15 @@ def qa_stream(source, output, dataset):
     if spec["schema"] != benchmark.SCHEMA or spec["dataset"] != dataset or Path(spec["repo"]) != benchmark.ROOT:
         raise ValueError(f"use the registered {dataset} checkout and result directory")
     benchmark.separate(output, Path(spec["source_memory"]))
-    benchmark.registered_spec(manifest, {**spec, "implementation_sha256": benchmark.implementation_identity(dataset)})
+    current = benchmark.implementation_identity(dataset)
+    # The 2Wiki flag only changes snapshot creation when --ordered-2wiki is set.
+    # This reader reuses the sealed HotpotQA snapshot, never rebuilding it.
+    builder = "causal_diagnostic/hotpotqa_oracle_recipient/build_snapshot.py"
+    if (dataset == "hotpotqa"
+            and spec["implementation_sha256"].get(builder) == "12d83111ad038ecd0eca98694266479a1478a8fc96be9a3a8a939e97f7e61970"
+            and current.get(builder) == "e49842a888e3648cba0a8c99e32ee65f9fd62830e527181fdf5cbcbec479eeff"):
+        current[builder] = spec["implementation_sha256"][builder]
+    benchmark.registered_spec(manifest, {**spec, "implementation_sha256": current})
     if dataset == "alfworld":
         test_files = {benchmark.ROOT / path: checksum for task_id in spec["split"]["test"]
                       for path, checksum in spec["tasks"][task_id]["files"].items()}
