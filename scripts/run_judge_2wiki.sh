@@ -41,7 +41,7 @@ select_service() {
             for ((i=0; i<30; i++)); do
                 kill -0 "$pid" 2>/dev/null || break
                 listener=$(ss -H -ltnp "sport = :$port")
-                [[ -n "$listener" ]] && break
+                [[ "$listener" == *"pid=$pid,"* ]] && break
                 sleep 1
             done
             if [[ "$listener" != *"pid=$pid,"* ]]; then
