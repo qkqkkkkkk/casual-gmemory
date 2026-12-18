@@ -48,7 +48,7 @@ def registered_stream(spec, manifest, initial, model, *, fold=None):
         "spec": {**spec, "host": {**spec["host"], "use_projector": True}}}
 
 
-def qa_stream(source, output, dataset):
+def qa_stream(source, output, dataset, *, judge_smoke=False):
     manifest = source / "manifest.json"
     spec = stream.read(manifest)
     if spec["schema"] != benchmark.SCHEMA or spec["dataset"] != dataset or Path(spec["repo"]) != benchmark.ROOT:
@@ -62,6 +62,11 @@ def qa_stream(source, output, dataset):
             and spec["implementation_sha256"].get(builder) == "12d83111ad038ecd0eca98694266479a1478a8fc96be9a3a8a939e97f7e61970"
             and current.get(builder) == "e49842a888e3648cba0a8c99e32ee65f9fd62830e527181fdf5cbcbec479eeff"):
         current[builder] = spec["implementation_sha256"][builder]
+    if dataset == "2wiki" and judge_smoke:
+        from .judge_smoke import verify_2wiki_source
+
+        verify_2wiki_source(spec["implementation_sha256"], current)
+        current = spec["implementation_sha256"]
     benchmark.registered_spec(manifest, {**spec, "implementation_sha256": current})
     if dataset == "alfworld":
         test_files = {benchmark.ROOT / path: checksum for task_id in spec["split"]["test"]

@@ -29,10 +29,11 @@ def fold_dir(root, run):
     return root if run["fold"] is None else root / f"fold_{run['fold']:02d}"
 
 
-def registrations(args, output):
+def registrations(args, output, policies):
+    judge_smoke = args.stage == "smoke" and policies == ("llm_judge_gate",)
     for name in args.datasets:
         yield name, (list(native.pddl_streams(args.pddl_source)) if name == "pddl" else
-                     [native.qa_stream(args.dynamic_source / name, output, name)])
+                     [native.qa_stream(args.dynamic_source / name, output, name, judge_smoke=judge_smoke)])
 
 
 def check_stream(recorded, run, mas_type):
@@ -293,13 +294,20 @@ def smoke(args, output, prepared, policies):
                     first = spec["split"]["test"][:1]
                     config["spec"] = {**spec, "split": {**spec["split"], "test": first}}
                     config["smoke"] = True
+                    if policy == "llm_judge_gate":
+                        config["smoke_runner_sha256"] = sha(__file__)
                     dest = fold_dir(root, run) / policy
                     locked(dest / "manifest.json", config)
                     row, = native.evaluate(dest, config, args.endpoint or spec["endpoint"], execute=True)
                     actions = row["decisions"]
                     if not actions or any(d["action"] not in {"KEEP", "DROP"} for d in actions):
                         raise ValueError(f"no valid gate decisions for {dest}")
-                    check = {"dataset": spec["dataset"], "policy": policy, "task": row["task_id"],
+                    if policy == "llm_judge_gate":
+                        from .judge_smoke import verify_decisions
+
+                        verify_decisions(row, args.mas_type, spec)
+                    check = {"mas_type": args.mas_type, "dataset": spec["dataset"], "policy": policy,
+                             "task": row["task_id"], "exposures": row["exposures"],
                              "decisions": [d["action"] for d in actions]}
                     if policy == "generator_influence_gate":
                         check["influence"] = [d["policy_scores"]["score"] for d in actions]
@@ -348,7 +356,7 @@ def main(argv=None):
     output = args.output_dir / args.mas_type
     native.benchmark.separate(args.output_dir, *(p for p in (args.dynamic_source, args.pddl_source,
         args.previous_output, args.autogen_retrained_output, args.macnet_hotpotqa_reeval) if p is not None))
-    prepared = dict(registrations(args, output))
+    prepared = dict(registrations(args, output, policies))
     if args.stage == "plan":
         plan = {"mas_type": args.mas_type, "policies": policies, "oracle": "reuse completed runs only",
                 "random_reference": "completed in-host MemU on each dataset and fold",

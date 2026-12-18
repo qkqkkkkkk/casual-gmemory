@@ -2,19 +2,35 @@
 
 在原实验的服务器 checkout 中运行。通过 Git 同步本目录的脚本（包括 `gate_scoring.py`），使用原 `gmemory` 环境。默认读取 `causal_memory_control/results/dynamic_st_three_full_v1` 和 `causal_memory_control/results/pddl_dynamic_st_gpu2_expert_v1`。路径不同时传 `--dynamic-source` 和 `--pddl-source`。`--previous-output`、`--autogen-retrained-output` 填旧命令的 `--output-dir`，即 `macnet`、`autogen` 或 `autogen_retrained` 子目录的上一级。`--macnet-hotpotqa-reeval` 直接填 HotpotQA 严格负效用重测的输出目录。
 
-## 在服务器复测两个 Gate
+## 先验证 MacNet 和 AutoGen 的 LLM-Judge
 
-原有 2Wiki 实验注册了这几个脚本的 SHA256。若要在同一 checkout 中续跑旧实验，请保留对应的 Git 版本。新协议使用独立缓存和输出目录，旧版 FEVER 分数不与新版结果合并。
+在服务器的原注册路径运行。更新代码前，先确认旧实验仍处于暂停状态。旧 2Wiki 采集和正式评测绑定了原代码的 SHA256，拉取新版本后请勿直接恢复旧进程或用默认启动器续跑。
 
 ```bash
+cd /mnt/mydata/hjq/casual-gmemory
 conda activate gmemory
-export OLLAMA_MODELS=/mnt/mydata/hjq/ollama/models
 export GATE_ENDPOINT=http://127.0.0.1:11466/v1
-export CUDA_VISIBLE_DEVICES=GPU-1bbae37b-e21a-c96f-f97f-79802a77714a
 bash scripts/smoke_exposure_gates.sh
 ```
 
-脚本分别用 AutoGen 跑 FEVER 首题的 Judge 和 HotpotQA 首题的 Generator。每次新建 `causal_memory_control/results/gate_ab_v2/check-*`，输出每条记忆的决策及 Generator 的影响分数。两项独立执行，任一失败时脚本返回非零。短测不写主表报告，`PASS` 仅表示首题流程可用。
+默认按 FEVER、HotpotQA 顺序，各用 MacNet 和 AutoGen 跑首题。四项均使用同一个结构化 LLM-Judge，每次在 `causal_memory_control/results/gate_ab_v2/check-*` 新建独立输出，按宿主、数据集和策略保存日志。任一失败仍会尝试其余三项，最终返回非零。每项检查注册模型、决策来源、KEEP/DROP 及实际投递数量。PASS 只表示首题流程可用。短测使用初始库的独立副本，不做反事实采集、训练或正式评测，不写主表。
+
+若要在同一次运行中接着验证 2Wiki，改用下列命令。它会先执行上述四项，全部通过后才运行两个宿主的 2Wiki 首题。
+
+```bash
+bash scripts/smoke_exposure_gates.sh --with-2wiki
+```
+
+可用 `GATE_QA_SOURCE` 和 `GATE_2WIKI_SOURCE` 覆盖注册目录，分别默认指向 `causal_memory_control/results/dynamic_st_three_full_v1` 和 `causal_memory_control/results/twowiki_dynamic_gpu7_v1/dynamic`。只有单独选择 Judge 的短测允许读取 c4c96ba 注册的旧 2Wiki 初始库，逐项核对三个已审查文件的新旧 SHA256，其余注册代码、数据和初始库均须匹配。短测配置单独记录实际执行版本，不改原始 manifest。
+
+Judge 无需 llama.cpp。由 `GATE_ENDPOINT` 指向的 Ollama 服务决定推理 GPU，在客户端设置 `CUDA_VISIBLE_DEVICES` 无法更改已启动服务的 GPU。运行前请核对该服务的绑定和可用显存。
+
+## 单独验证 AutoGen 的 HotpotQA Generator-Influence
+
+```bash
+export OLLAMA_MODELS=/mnt/mydata/hjq/ollama/models
+bash scripts/smoke_exposure_gates.sh --generator
+```
 
 Generator 的 A/B 打分使用 `llama-cpp-python==0.3.16`，默认在 CPU 上加载注册 Ollama 模型的同一份 GGUF。脚本优先使用 `causal_memory_control/results/gate_ab_v2/lib` 中的独立安装。若换到未安装的机器，可执行以下命令。
 
